@@ -2,6 +2,18 @@ name: Build PC Remote Control APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
 
 jobs:
   build:
@@ -10,10 +22,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Extract project
-        run: |
-          unzip -o PC-Remote-Control-GitHub-Upload.zip -d project
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -25,7 +33,7 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-35"
+        run: sdkmanager --install "platforms;android-35"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -33,11 +41,12 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK
-        working-directory: project/android
+        working-directory: android
         run: gradle --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: PC-Remote-Control-APK
-          path: project/android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
