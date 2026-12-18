@@ -7,10 +7,12 @@ on:
       - "feature/**"
     paths:
       - "protocol/**"
+      - "server/**"
       - ".github/workflows/protocol-check.yml"
   pull_request:
     paths:
       - "protocol/**"
+      - "server/**"
       - ".github/workflows/protocol-check.yml"
   workflow_dispatch:
 
@@ -22,3 +24,6 @@ jobs:
         uses: actions/checkout@v4
       - name: Run reference protocol tests
         run: python -m unittest discover protocol -p "test_*.py" -v
+      - name: Run relay tests
+        working-directory: server
+        run: python -m unittest discover . -p "test_*.py" -v
