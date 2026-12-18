@@ -133,7 +133,7 @@ public class MainActivity extends Activity {
         LinearLayout connectionCard = card();
         connectionCard.addView(text("Ваш компьютер", 18, TEXT, true));
         addLabel(connectionCard, "Tailscale IP или MagicDNS-имя");
-        hostInput = input(preferences.getString(PREF_HOST, ""), "Например, 100.80.12.34 или office-pc");
+        hostInput = input(preferences.getString(PREF_HOST, ""), "100.x.x.x или pc.tailnet.ts.net");
         connectionCard.addView(hostInput, fieldParams());
         addLabel(connectionCard, "Порт RustDesk Direct IP");
         portInput = input(preferences.getString(PREF_PORT, String.valueOf(DEFAULT_PORT)), "21118");
@@ -453,9 +453,11 @@ public class MainActivity extends Activity {
     private ConnectionAddress readAddress() {
         String host = hostInput.getText().toString().trim();
         String portText = portInput.getText().toString().trim();
+        boolean magicDnsName = host.toLowerCase(java.util.Locale.ROOT).endsWith(".ts.net");
         if (host.isEmpty() || host.length() > 253 || !host.matches("[A-Za-z0-9.-]+")
-                || host.startsWith(".") || host.endsWith(".") || host.contains("..")) {
-            setStatus("Проверьте адрес", "Введите Tailscale IPv4-адрес или имя устройства без http://.", RED);
+                || host.startsWith(".") || host.endsWith(".") || host.contains("..")
+                || (!isTailscaleIpv4(host) && !magicDnsName)) {
+            setStatus("Проверьте адрес", "Введите Tailscale IPv4 из 100.64.0.0/10 или полное имя вида pc.tailnet.ts.net.", RED);
             return null;
         }
         int port;
