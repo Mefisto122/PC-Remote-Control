@@ -1,7 +1,9 @@
 package com.pcremote;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -160,10 +162,11 @@ public class KeyboardView extends LinearLayout {
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(true);
         GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(dp(8));
+        shape.setCornerRadius(dp(10));
         shape.setColor(bg);
-        view.setBackground(shape);
-        LayoutParams lp = new LayoutParams(0, dp(44), weight);
+        shape.setStroke(dp(1), specialBg == bg ? keyText & 0x22FFFFFF : specialBg);
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), shape, null));
+        LayoutParams lp = new LayoutParams(0, dp(46), weight);
         lp.setMargins(dp(2), dp(2), dp(2), dp(2));
         view.setLayoutParams(lp);
         view.setClickable(true);

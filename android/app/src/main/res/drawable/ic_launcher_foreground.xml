@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- monitor body -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M30,28 H78 A6,6 0 0 1 84,34 V64 A6,6 0 0 1 78,70 H30 A6,6 0 0 1 24,64 V34 A6,6 0 0 1 30,28 Z" />
+    <!-- screen -->
+    <path
+        android:fillColor="#0E1733"
+        android:pathData="M32,33 H76 A3,3 0 0 1 79,36 V62 A3,3 0 0 1 76,65 H32 A3,3 0 0 1 29,62 V36 A3,3 0 0 1 32,33 Z" />
+    <!-- stand -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M49,70 H59 V77 H49 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40,77 H68 A3,3 0 0 1 71,80 V82 H37 V80 A3,3 0 0 1 40,77 Z" />
+    <!-- cursor -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M44,41 L44,58 L49,53.6 L52.4,60.2 L56.2,58.4 L52.8,51.8 L59,51.8 Z" />
+    <!-- signal dots -->
+    <path
+        android:fillColor="#7CE0FF"
+        android:pathData="M64,42 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+    <path
+        android:fillColor="#7CE0FF"
+        android:pathData="M70.5,42 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+    <path
+        android:fillColor="#7CE0FF"
+        android:pathData="M75.5,42 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
+</vector>

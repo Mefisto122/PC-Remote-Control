@@ -193,7 +193,7 @@ public class ApiClient {
     }
 
     public String request(String method, String path, String body, String contentType) throws Exception {
-        HttpURLConnection connection = open(path, method, 7000, 20000);
+        HttpURLConnection connection = open(path, method, 5000, 15000);
         try {
             if (body != null) {
                 connection.setDoOutput(true);
@@ -207,15 +207,53 @@ public class ApiClient {
             int code = connection.getResponseCode();
             InputStream source = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
             String response = readAll(source);
-            if (code < 200 || code >= 300) throw new ApiException(code, errorMessage(response, code));
+            if (source != null) {
+                try { source.close(); } catch (IOException ignored) { }
+            }
+            if (code < 200 || code >= 300) {
+                connection.disconnect();
+                throw new ApiException(code, errorMessage(response, code));
+            }
+            // Do NOT call disconnect() on success: the HTTP/1.1 keep-alive
+            // connection is reused for the next request (much lower latency
+            // for mouse movement).
             return response;
-        } finally {
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
             connection.disconnect();
+            throw e;
         }
     }
 
     public JSONObject get(String path) throws Exception {
         return new JSONObject(request("GET", path, null, null));
+    }
+
+    /** GET returning raw bytes (screen frames). Keeps the connection alive on success. */
+    public byte[] getBytes(String path) throws Exception {
+        HttpURLConnection connection = open(path, "GET", 5000, 15000);
+        try {
+            int code = connection.getResponseCode();
+            InputStream source = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            if (source != null) {
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = source.read(buffer)) != -1) out.write(buffer, 0, count);
+                source.close();
+            }
+            if (code < 200 || code >= 300) {
+                connection.disconnect();
+                throw new ApiException(code, errorMessage(new String(out.toByteArray(), StandardCharsets.UTF_8), code));
+            }
+            return out.toByteArray();
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            connection.disconnect();
+            throw e;
+        }
     }
 
     public JSONObject post(String path, JSONObject body) throws Exception {

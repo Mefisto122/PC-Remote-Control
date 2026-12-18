@@ -21,6 +21,7 @@ import argparse
 import datetime
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import mimetypes
@@ -56,14 +57,20 @@ try:
 except ImportError:  # pragma: no cover
     psutil = None
 
+try:
+    from PIL import Image, ImageGrab
+except ImportError:  # pragma: no cover
+    Image = None
+    ImageGrab = None
+
 APP_NAME = "PC Remote Control"
-VERSION = "3.0.0"
+VERSION = "3.2.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
 PIN_WINDOW = 60.0
 
-pyautogui.PAUSE = 0.01
+pyautogui.PAUSE = 0.0
 pyautogui.FAILSAFE = False
 
 # --------------------------------------------------------------------------
@@ -737,6 +744,8 @@ class Handler(BaseHTTPRequestHandler):
                         stat = item.stat()
                         files.append({"name": item.name, "size": stat.st_size, "modified": int(stat.st_mtime)})
                 return self.send_json(200, {"ok": True, "files": files})
+            if parsed.path == "/api/screen":
+                return self.send_screen(parsed)
             if parsed.path == "/api/download":
                 try:
                     path = safe_path(parse_qs(parsed.query).get("name", [""])[0])
@@ -811,6 +820,19 @@ class Handler(BaseHTTPRequestHandler):
                 if dy:
                     pyautogui.scroll(dy)
                 return self.send_json(200, {"ok": True})
+            if parsed.path == "/api/click_at":
+                body = json_body(self)
+                nx = max(0.0, min(1.0, float(body.get("x", 0.5))))
+                ny = max(0.0, min(1.0, float(body.get("y", 0.5))))
+                button = str(body.get("button", "left")).lower()
+                if button not in ("left", "right", "middle"):
+                    raise ValueError("bad button")
+                count = 2 if int(body.get("count", 1)) >= 2 else 1
+                width, height = pyautogui.size()
+                x = int(nx * (width - 1))
+                y = int(ny * (height - 1))
+                pyautogui.click(x, y, button=button, clicks=count, interval=0.06 if count > 1 else 0)
+                return self.send_json(200, {"ok": True})
             if parsed.path == "/api/type":
                 body = json_body(self, 128 * 1024)
                 text = str(body.get("text", ""))
@@ -862,6 +884,39 @@ class Handler(BaseHTTPRequestHandler):
             self.fail(400, str(exc) or "Некорректный запрос")
         except Exception as exc:
             self.fail(500, str(exc) or "Операция не выполнена")
+
+    # -- screen capture ------------------------------------------------------
+
+    def send_screen(self, parsed) -> None:
+        """Return the current desktop as a JPEG frame (for the Android screen tab)."""
+        if ImageGrab is None or Image is None:
+            return self.fail(500, "Захват экрана недоступен: не установлен Pillow")
+        try:
+            qs = parse_qs(parsed.query)
+            quality = max(20, min(90, int(qs.get("quality", ["55"])[0])))
+            max_width = max(320, min(2560, int(qs.get("max_width", ["1280"])[0])))
+        except ValueError:
+            quality, max_width = 55, 1280
+        try:
+            image = ImageGrab.grab()
+            if image.width > max_width:
+                ratio = max_width / float(image.width)
+                image = image.resize((max_width, max(1, int(image.height * ratio))), Image.BILINEAR)
+            buffer = io.BytesIO()
+            image.save(buffer, "JPEG", quality=quality)
+            data = buffer.getvalue()
+        except Exception as exc:
+            return self.fail(500, "Не удалось захватить экран: " + str(exc))
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            self.close_connection = True
 
     # -- upload ------------------------------------------------------------
 

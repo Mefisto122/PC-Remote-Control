@@ -9,16 +9,18 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,16 +31,21 @@ import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -53,16 +60,17 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * PC Remote Control for Android.
- * Screens: device list -> connect -> control (tabs) -> diagnostics.
+ * PC Remote Control for Android - UI (v3.1).
+ * Screens: device list -> connect -> control (tabs) -> diagnostics / settings.
  */
 public class MainActivity extends Activity {
     private static final int PICK_FILE = 41;
@@ -74,7 +82,11 @@ public class MainActivity extends Activity {
     private static final int SCREEN_SETTINGS = 5;
     private static final String CHANNEL_ID = "pcremote_status";
 
-    private static final String[] TAB_TITLES = {"Мышь", "Клавиатура", "Медиа", "Питание", "Файлы", "ПК"};
+    private static final String[] TAB_TITLES = {"Мышь", "Клавиатура", "Медиа", "Питание", "Файлы", "ПК", "Экран"};
+    private static final int[] TAB_ICONS = {
+            R.drawable.ic_mouse, R.drawable.ic_keyboard, R.drawable.ic_play,
+            R.drawable.ic_power, R.drawable.ic_folder, R.drawable.ic_computer, R.drawable.ic_screen
+    };
     private static final String DEFAULT_CUSTOM = "[{\"label\":\"Alt+Tab\",\"key\":\"alt+tab\"},{\"label\":\"Win+D\",\"key\":\"win+d\"},"
             + "{\"label\":\"Win+E\",\"key\":\"win+e\"},{\"label\":\"Ctrl+Shift+Esc\",\"key\":\"ctrl+shift+esc\"},"
             + "{\"label\":\"Ctrl+C\",\"key\":\"ctrl+c\"},{\"label\":\"Ctrl+V\",\"key\":\"ctrl+v\"},{\"label\":\"Ctrl+Z\",\"key\":\"ctrl+z\"},"
@@ -82,14 +94,22 @@ public class MainActivity extends Activity {
             + "{\"label\":\"PrintScreen\",\"key\":\"printscreen\"}]";
 
     private SharedPreferences prefs;
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();       // ordered actions / keys
+    private final ExecutorService fileIo = Executors.newSingleThreadExecutor();   // long uploads / downloads
+    private final ExecutorService moveIo = Executors.newSingleThreadExecutor();   // mouse movement (coalesced)
+    private final ExecutorService screenIo = Executors.newSingleThreadExecutor(); // screen frames
+    private final AtomicInteger pendingDx = new AtomicInteger(0);
+    private final AtomicInteger pendingDy = new AtomicInteger(0);
+    private final AtomicBoolean moveScheduled = new AtomicBoolean(false);
+
     private ApiClient client;
     private Profile profile;
     private List<Profile> profiles = new ArrayList<>();
     private boolean dark = true;
     private boolean destroyed = false;
     private int screen = SCREEN_DEVICES;
+    private Ui ui;
 
     private int monitorGen = 0;
     private boolean connected = false;
@@ -113,6 +133,9 @@ public class MainActivity extends Activity {
     private LinearLayout statsBox;
     private LinearLayout customBox;
     private TextView diagBody;
+    private ImageView screenView;
+    private TextView screenInfo;
+    private int screenGen = 0;
 
     private final StringBuilder typeBuffer = new StringBuilder();
     private final Runnable flushRunnable = new Runnable() {
@@ -127,6 +150,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("pc_remote", MODE_PRIVATE);
         dark = prefs.getBoolean("dark_theme", true);
+        ui = new Ui(this, dark);
         profiles = Profile.loadAll(this);
         applySystemBars();
         ensureNotificationChannel();
@@ -148,17 +172,55 @@ public class MainActivity extends Activity {
                 try {
                     activeBaseUrl = baseUrlFor(activeProfile);
                     client = new ApiClient(activeBaseUrl, "", activeBaseUrl.startsWith("https://") ? activeProfile.fingerprint : "");
-                    if (refreshSession()) ui.post(this::showControl);
-                    else ui.post(() -> showConnect(activeProfile, false));
+                    if (refreshSession()) uiHandler.post(this::showControl);
+                    else uiHandler.post(() -> showConnect(activeProfile, false));
                 } catch (Exception e) {
                     final String msg = ApiClient.friendlyError(e);
-                    ui.post(() -> { showConnect(activeProfile, false); setConnectStatus(msg, true); });
+                    uiHandler.post(() -> { showConnect(activeProfile, false); setConnectStatus(msg, true); });
                 }
             });
         } else {
             showDevices();
         }
     }
+
+    @Override protected void onPause() {
+        flushTyped();
+        stopScreenStream();
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (screen == SCREEN_CONTROL && currentTab == 6 && screenView != null && client != null) startScreenStream();
+    }
+
+    @Override protected void onDestroy() {
+        destroyed = true;
+        stopMonitor();
+        stopRelay();
+        io.shutdownNow();
+        fileIo.shutdownNow();
+        moveIo.shutdownNow();
+        screenIo.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if (screen == SCREEN_CONTROL) {
+            stopMonitor();
+            flushTyped();
+            showDevices();
+        } else if (screen == SCREEN_CONNECT || screen == SCREEN_DIAG || screen == SCREEN_LOADING || screen == SCREEN_SETTINGS) {
+            showDevices();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Notifications & system bars
+    // ------------------------------------------------------------------
 
     private void ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -186,73 +248,10 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
-    @Override protected void onPause() {
-        flushTyped();
-        super.onPause();
-    }
-
-    @Override protected void onDestroy() {
-        destroyed = true;
-        stopMonitor();
-        stopRelay();
-        io.shutdownNow();
-        super.onDestroy();
-    }
-
-    @Override public void onBackPressed() {
-        if (screen == SCREEN_CONTROL) {
-            stopMonitor();
-            flushTyped();
-            showDevices();
-        } else if (screen == SCREEN_CONNECT || screen == SCREEN_DIAG || screen == SCREEN_LOADING || screen == SCREEN_SETTINGS) {
-            showDevices();
-        } else {
-            super.onBackPressed();
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Relay tunnel helpers
-    // ------------------------------------------------------------------
-
-    private void stopRelay() {
-        if (relayProxy != null) {
-            relayProxy.stop();
-            relayProxy = null;
-        }
-    }
-
-    /** Returns the base URL to use: direct server URL or a local loopback proxy through the relay. */
-    private String baseUrlFor(Profile p) throws Exception {
-        if (p.hasRelay()) {
-            stopRelay();
-            relayProxy = new RelayProxy(p.relayHost, p.relayPort, p.relayRoom, p.relaySecret);
-            int localPort = relayProxy.start();
-            return "https://127.0.0.1:" + localPort;
-        }
-        stopRelay();
-        return p.url;
-    }
-
-    // ------------------------------------------------------------------
-    // Theme & view helpers
-    // ------------------------------------------------------------------
-
-    private int cBg() { return dark ? Color.rgb(15, 21, 34) : Color.rgb(244, 246, 251); }
-    private int cSurface() { return dark ? Color.rgb(27, 37, 56) : Color.rgb(255, 255, 255); }
-    private int cSurface2() { return dark ? Color.rgb(38, 52, 80) : Color.rgb(233, 238, 247); }
-    private int cText() { return dark ? Color.WHITE : Color.rgb(16, 24, 40); }
-    private int cMuted() { return dark ? Color.rgb(169, 184, 208) : Color.rgb(90, 107, 133); }
-    private int cAccent() { return dark ? Color.rgb(91, 157, 255) : Color.rgb(47, 111, 237); }
-    private int cDanger() { return dark ? Color.rgb(229, 83, 75) : Color.rgb(209, 67, 67); }
-    private int cSuccess() { return dark ? Color.rgb(76, 208, 125) : Color.rgb(30, 158, 90); }
-    private int cBorder() { return dark ? Color.rgb(46, 61, 90) : Color.rgb(213, 221, 234); }
-    private int cOnAccent() { return Color.WHITE; }
-
     private void applySystemBars() {
         Window window = getWindow();
-        window.setStatusBarColor(cBg());
-        window.setNavigationBarColor(cBg());
+        window.setStatusBarColor(ui.bg());
+        window.setNavigationBarColor(ui.bg());
         if (Build.VERSION.SDK_INT >= 23) {
             View decor = window.getDecorView();
             int flags = decor.getSystemUiVisibility();
@@ -262,121 +261,86 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int dp(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
-    }
-
-    private GradientDrawable rounded(int color, int radiusDp, int strokeColor) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radiusDp));
-        if (strokeColor != 0) shape.setStroke(dp(1), strokeColor);
-        return shape;
-    }
-
-    private TextView text(String value, float sizeSp, int color) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(sizeSp);
-        view.setTextColor(color);
-        return view;
-    }
-
-    private TextView label(String value, float sizeSp, int color) {
-        TextView view = text(value, sizeSp, color);
-        view.setPadding(0, dp(12), 0, dp(6));
-        return view;
-    }
-
-    private EditText edit(String hint, String value, int inputType) {
-        EditText view = new EditText(this);
-        view.setHint(hint);
-        view.setText(value);
-        view.setInputType(inputType);
-        view.setTextColor(cText());
-        view.setHintTextColor(cMuted());
-        view.setTextSize(16);
-        view.setPadding(dp(12), dp(8), dp(12), dp(8));
-        view.setBackground(rounded(cSurface(), 10, cBorder()));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(4), 0, dp(4));
-        view.setLayoutParams(lp);
-        return view;
-    }
-
-    private TextView button(String label, int bg, int fg, final Runnable action) {
-        TextView view = new TextView(this);
-        view.setText(label);
-        view.setTextSize(15);
-        view.setTextColor(fg);
-        view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(10), dp(10), dp(10), dp(10));
-        view.setMinHeight(dp(46));
-        view.setBackground(rounded(bg, 12, 0));
-        view.setClickable(true);
-        view.setFocusable(true);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(4), 0, dp(4));
-        view.setLayoutParams(lp);
-        view.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { action.run(); }
-        });
-        return view;
-    }
-
-    private TextView primaryButton(String label, Runnable action) {
-        return button(label, cAccent(), cOnAccent(), action);
-    }
-
-    private TextView surfaceButton(String label, Runnable action) {
-        return button(label, cSurface2(), cText(), action);
-    }
-
-    private TextView dangerButton(String label, Runnable action) {
-        return button(label, cDanger(), Color.WHITE, action);
-    }
-
-    private LinearLayout row() {
-        LinearLayout line = new LinearLayout(this);
-        line.setOrientation(LinearLayout.HORIZONTAL);
-        line.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return line;
-    }
-
-    private void addWeighted(LinearLayout line, View view, float weight) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
-        lp.setMargins(dp(3), dp(4), dp(3), dp(4));
-        view.setLayoutParams(lp);
-        line.addView(view);
-    }
-
-    private LinearLayout card() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(14), dp(12), dp(14), dp(12));
-        box.setBackground(rounded(cSurface(), 14, cBorder()));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(6), 0, dp(6));
-        box.setLayoutParams(lp);
-        return box;
-    }
-
-    private LinearLayout screenRoot() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(cBg());
-        root.setPadding(dp(16), dp(14), dp(16), dp(14));
-        return root;
-    }
-
-    private void setScreen(View root) {
-        setContentView(root);
-    }
-
     private void applyThemePreference(boolean darkTheme) {
         dark = darkTheme;
         prefs.edit().putBoolean("dark_theme", darkTheme).apply();
         recreate();
+    }
+
+    // ------------------------------------------------------------------
+    // Common layout pieces
+    // ------------------------------------------------------------------
+
+    private LinearLayout screenRoot() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(ui.bg());
+        root.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(10));
+        return root;
+    }
+
+    private LinearLayout topBar(String title, String subtitle, final Runnable onBack, final Runnable onMenu) {
+        LinearLayout bar = ui.row();
+        ImageView back = ui.iconButton(R.drawable.ic_back, 44, Ui.STYLE_SURFACE);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onBack.run(); }
+        });
+        bar.addView(back);
+        LinearLayout titles = ui.column();
+        titles.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+        TextView t = ui.bold(title, 18, ui.text());
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        titles.addView(t);
+        if (subtitle != null) {
+            statusView = ui.text(subtitle, 12.5f, ui.muted());
+            statusView.setSingleLine(true);
+            titles.addView(statusView);
+        }
+        bar.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (onMenu != null) {
+            ImageView menu = ui.iconButton(R.drawable.ic_more, 44, Ui.STYLE_SURFACE);
+            menu.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { onMenu.run(); }
+            });
+            bar.addView(menu);
+        }
+        return bar;
+    }
+
+    private void setScreen(View root) { setContentView(root); }
+
+    private LinearLayout addScroll(LinearLayout root, int weight) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout body = ui.column();
+        body.setPadding(0, ui.dp(4), 0, ui.dp(24));
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, weight > 0 ? weight : 1f));
+        return body;
+    }
+
+    private LinearLayout metric(String label, String value) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        box.setBackground(ui.rounded(ui.surface2(), 14));
+        TextView cap = ui.text(label, 11.5f, ui.muted());
+        cap.setAllCaps(true);
+        cap.setLetterSpacing(0.06f);
+        box.addView(cap);
+        TextView val = ui.bold(value, 17, ui.text());
+        val.setPadding(0, ui.dp(3), 0, 0);
+        box.addView(val);
+        return box;
+    }
+
+    private void addMetricRow(LinearLayout parent, LinearLayout left, LinearLayout right) {
+        LinearLayout line = ui.row();
+        ui.addWeighted(line, left, 1f);
+        if (right != null) ui.addWeighted(line, right, 1f);
+        parent.addView(line);
     }
 
     // ------------------------------------------------------------------
@@ -405,117 +369,137 @@ public class MainActivity extends Activity {
         profiles = Profile.loadAll(this);
         LinearLayout root = screenRoot();
 
-        TextView title = text("PC Remote Control", 26, cText());
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-        root.addView(text("Мои компьютеры", 14, cMuted()));
+        // Hero header
+        LinearLayout hero = ui.row();
+        LinearLayout logo = new LinearLayout(this);
+        logo.setGravity(Gravity.CENTER);
+        logo.setBackground(ui.gradient(ui.accent(), ui.accent2(), 16));
+        logo.setElevation(ui.dp(2));
+        ImageView logoIcon = new ImageView(this);
+        logoIcon.setImageResource(R.drawable.ic_launcher_foreground);
+        logo.addView(logoIcon, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(ui.dp(52), ui.dp(52));
+        hero.addView(logo, logoLp);
+        LinearLayout heroText = ui.column();
+        heroText.setPadding(ui.dp(14), 0, 0, 0);
+        heroText.addView(ui.title("PC Remote Control"));
+        heroText.addView(ui.caption("Единая система управления компьютером"));
+        hero.addView(heroText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(hero);
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(list);
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        scrollLp.setMargins(0, dp(8), 0, dp(8));
-        root.addView(scroll, scrollLp);
+        LinearLayout list = addScroll(root, 1);
 
         if (profiles.isEmpty()) {
-            LinearLayout empty = card();
-            empty.addView(text("Пока нет сохранённых компьютеров.", 15, cText()));
-            empty.addView(text("Нажмите «Добавить компьютер», введите адрес и PIN из окна сервера на ПК.", 13, cMuted()));
+            LinearLayout empty = ui.card();
+            empty.setGravity(Gravity.CENTER);
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(R.drawable.ic_computer);
+            icon.setImageTintList(ColorStateList.valueOf(ui.accent()));
+            empty.addView(icon, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+            TextView title = ui.bold("Пока нет компьютеров", 17, ui.text());
+            title.setPadding(0, ui.dp(10), 0, ui.dp(4));
+            empty.addView(title);
+            TextView sub = ui.caption("Нажмите «Добавить компьютер» и введите адрес и PIN из окна сервера на ПК.");
+            sub.setGravity(Gravity.CENTER);
+            empty.addView(sub);
             list.addView(empty);
         }
 
         for (final Profile p : profiles) {
-            LinearLayout box = card();
-            TextView name = text(p.name == null || p.name.isEmpty() ? p.url : p.name, 18, cText());
-            name.setTypeface(Typeface.DEFAULT_BOLD);
-            box.addView(name);
-            box.addView(text(p.url, 13, cMuted()));
-            if (p.mac != null && !p.mac.isEmpty()) box.addView(text("Wake-on-LAN: " + p.mac, 12, cMuted()));
-            if (p.hasRelay()) box.addView(text("Доступ через интернет: релей " + p.relayHost, 12, cMuted()));
+            LinearLayout box = ui.card();
+            LinearLayout head = ui.row();
+            LinearLayout iconBox = new LinearLayout(this);
+            iconBox.setGravity(Gravity.CENTER);
+            iconBox.setBackground(ui.rounded(ui.accentSoft(), 13));
+            ImageView pcIcon = new ImageView(this);
+            pcIcon.setImageResource(R.drawable.ic_computer);
+            pcIcon.setImageTintList(ColorStateList.valueOf(ui.accent()));
+            iconBox.addView(pcIcon, new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)));
+            head.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+            LinearLayout info = ui.column();
+            info.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+            TextView name = ui.bold(p.name == null || p.name.isEmpty() ? p.url : p.name, 17, ui.text());
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(name);
+            TextView url = ui.text(p.hasRelay() ? "через релей · " + p.relayHost : p.url, 12.5f, ui.muted());
+            url.setSingleLine(true);
+            url.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(url);
+            head.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            head.addView(ui.badge(p.hasRelay() ? "РЕЛЕЙ" : "LAN", ui.accent(), ui.accentSoft()));
+            box.addView(head);
 
-            LinearLayout actions = row();
-            TextView connect = primaryButton("Подключиться", new Runnable() {
-                @Override public void run() { openProfile(p); }
+            if (p.mac != null && !p.mac.isEmpty()) {
+                TextView mac = ui.text("Wake-on-LAN: " + p.mac, 12, ui.muted());
+                mac.setPadding(0, ui.dp(8), 0, 0);
+                box.addView(mac);
+            }
+
+            LinearLayout actions = ui.row();
+            TextView connect = ui.primary("Подключиться", 0);
+            connect.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { openProfile(p); }
             });
-            addWeighted(actions, connect, 1f);
-            TextView editBtn = surfaceButton("Изменить", new Runnable() {
-                @Override public void run() { showConnect(p, false); }
+            ui.addWeighted(actions, connect, 1.4f);
+            TextView editBtn = ui.secondary("Изменить", 0);
+            editBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showConnect(p, false); }
             });
-            addWeighted(actions, editBtn, 0.7f);
+            ui.addWeighted(actions, editBtn, 1f);
             box.addView(actions);
 
-            LinearLayout actions2 = row();
-            TextView delete = button("Удалить", cSurface2(), cDanger(), new Runnable() {
-                @Override public void run() { confirmDeleteProfile(p); }
+            LinearLayout actions2 = ui.row();
+            TextView delete = ui.secondary("Удалить", 0);
+            delete.setTextColor(ui.danger());
+            delete.setCompoundDrawableTintList(ColorStateList.valueOf(ui.danger()));
+            delete.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { confirmDeleteProfile(p); }
             });
-            addWeighted(actions2, delete, 1f);
+            ui.addWeighted(actions2, delete, 1f);
             if (p.mac != null && !p.mac.isEmpty()) {
-                TextView wol = surfaceButton("Разбудить (WoL)", new Runnable() {
-                    @Override public void run() { wakeOnLan(p.mac, hostOf(p.url)); }
+                TextView wol = ui.soft("Разбудить", R.drawable.ic_bolt);
+                wol.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { wakeOnLan(p.mac, hostOf(p.url)); }
                 });
-                addWeighted(actions2, wol, 1f);
+                ui.addWeighted(actions2, wol, 1f);
             }
             box.addView(actions2);
             list.addView(box);
         }
 
-        root.addView(primaryButton("＋ Добавить компьютер", new Runnable() {
-            @Override public void run() {
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        bottom.setPadding(0, ui.dp(4), 0, 0);
+        TextView add = ui.primary("Добавить компьютер", R.drawable.ic_add);
+        add.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
                 Profile p = new Profile();
                 p.id = Profile.newId();
                 p.deviceId = Profile.newId();
                 showConnect(p, true);
             }
-        }));
+        });
+        bottom.addView(add);
+        LinearLayout quick = ui.row();
+        final boolean darkNow = dark;
+        TextView themeBtn = ui.secondary(darkNow ? "Светлая тема" : "Тёмная тема", darkNow ? R.drawable.ic_sun : R.drawable.ic_moon);
+        themeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { applyThemePreference(!darkNow); }
+        });
+        ui.addWeighted(quick, themeBtn, 1f);
+        TextView settingsBtn = ui.secondary("Настройки", R.drawable.ic_tune);
+        settingsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSettings(); }
+        });
+        ui.addWeighted(quick, settingsBtn, 1f);
+        bottom.addView(quick);
+        root.addView(bottom);
 
-        boolean darkNow = dark;
-        LinearLayout bottomRow = row();
-        addWeighted(bottomRow, surfaceButton(darkNow ? "☀ Светлая тема" : "🌙 Тёмная тема", new Runnable() {
-            @Override public void run() { applyThemePreference(!darkNow); }
-        }), 1f);
-        addWeighted(bottomRow, surfaceButton("⚙ Настройки", new Runnable() {
-            @Override public void run() { showSettings(); }
-        }), 1f);
-        root.addView(bottomRow);
-
-        TextView info = text("Приложение и сервер — единая система PC Remote Control: прямое подключение в локальной сети или через собственный встроенный релей по коду подключения. Соединение защищено HTTPS с проверкой кода сертификата.", 12, cMuted());
-        info.setPadding(0, dp(10), 0, 0);
+        TextView info = ui.caption("Соединение защищено HTTPS с проверкой кода сертификата. Интернет — через собственный релей системы, без сторонних приложений.");
+        info.setGravity(Gravity.CENTER);
+        info.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), 0);
         root.addView(info);
-        setScreen(root);
-    }
-
-    private void showSettings() {
-        screen = SCREEN_SETTINGS;
-        LinearLayout root = screenRoot();
-        LinearLayout header = row();
-        addWeighted(header, button("◀ Назад", cSurface2(), cText(), new Runnable() {
-            @Override public void run() { showDevices(); }
-        }), 1f);
-        root.addView(header);
-        TextView title = text("Настройки", 22, cText());
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, dp(6), 0, dp(10));
-        root.addView(title);
-
-        root.addView(surfaceButton(dark ? "Тема: тёмная (нажмите для смены)" : "Тема: светлая (нажмите для смены)", new Runnable() {
-            @Override public void run() { applyThemePreference(!dark); }
-        }));
-        final boolean notifications = prefs.getBoolean("notifications", true);
-        root.addView(surfaceButton("Уведомления о связи: " + (notifications ? "включены" : "выключены"), new Runnable() {
-            @Override public void run() {
-                prefs.edit().putBoolean("notifications", !notifications).apply();
-                showSettings();
-            }
-        }));
-        final boolean autoConnect = prefs.getBoolean("auto_connect", true);
-        root.addView(surfaceButton("Автоподключение при запуске: " + (autoConnect ? "включено" : "выключено"), new Runnable() {
-            @Override public void run() {
-                prefs.edit().putBoolean("auto_connect", !autoConnect).apply();
-                showSettings();
-            }
-        }));
-        root.addView(text("Настройки чувствительности тачпада находятся на вкладке «Мышь».", 12, cMuted()));
         setScreen(root);
     }
 
@@ -544,6 +528,64 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
+    // Screen: settings
+    // ------------------------------------------------------------------
+
+    private LinearLayout switchRow(String title, String subtitle, boolean checked, final java.util.function.Consumer<Boolean> onChange) {
+        LinearLayout row = ui.row();
+        LinearLayout texts = ui.column();
+        texts.addView(ui.bold(title, 15.5f, ui.text()));
+        if (subtitle != null && !subtitle.isEmpty()) texts.addView(ui.text(subtitle, 12.5f, ui.muted()));
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        sw.setThumbTintList(new ColorStateList(states, new int[]{ui.accent(), ui.muted()}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{ui.accentSoft(), ui.surface2()}));
+        sw.setOnCheckedChangeListener((buttonView, isChecked) -> onChange.accept(isChecked));
+        row.addView(sw);
+        return row;
+    }
+
+    private void showSettings() {
+        screen = SCREEN_SETTINGS;
+        LinearLayout root = screenRoot();
+        root.addView(topBar("Настройки", null, new Runnable() {
+            @Override public void run() { showDevices(); }
+        }, null));
+
+        LinearLayout body = addScroll(root, 1);
+        body.addView(ui.section("Оформление"));
+
+        LinearLayout themeCard = ui.card();
+        themeCard.addView(switchRow("Тёмная тема", "Тёмное или светлое оформление приложения", dark, new java.util.function.Consumer<Boolean>() {
+            @Override public void accept(Boolean value) { applyThemePreference(value); }
+        }));
+        body.addView(themeCard);
+
+        body.addView(ui.section("Подключение"));
+        LinearLayout connCard = ui.card();
+        connCard.addView(switchRow("Уведомления о связи", "Сообщать о потере и восстановлении соединения", prefs.getBoolean("notifications", true), new java.util.function.Consumer<Boolean>() {
+            @Override public void accept(Boolean value) { prefs.edit().putBoolean("notifications", value).apply(); }
+        }));
+        View divider = new View(this);
+        divider.setBackgroundColor(ui.border());
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
+        divLp.setMargins(0, ui.dp(10), 0, ui.dp(10));
+        connCard.addView(divider, divLp);
+        connCard.addView(switchRow("Автоподключение", "Подключаться к последнему ПК при запуске", prefs.getBoolean("auto_connect", true), new java.util.function.Consumer<Boolean>() {
+            @Override public void accept(Boolean value) { prefs.edit().putBoolean("auto_connect", value).apply(); }
+        }));
+        body.addView(connCard);
+
+        body.addView(ui.section("Подсказка"));
+        LinearLayout tip = ui.card();
+        tip.addView(ui.text("Чувствительность тачпада настраивается на вкладке «Мышь». PIN нигде не сохраняется: для автовхода используется отдельный токен устройства, который можно сбросить в «Диагностике».", 13, ui.muted()));
+        body.addView(tip);
+        setScreen(root);
+    }
+
+    // ------------------------------------------------------------------
     // Screen: connect
     // ------------------------------------------------------------------
 
@@ -556,11 +598,11 @@ public class MainActivity extends Activity {
                 try {
                     activeBaseUrl = baseUrlFor(p);
                     client = new ApiClient(activeBaseUrl, "", activeBaseUrl.startsWith("https://") ? p.fingerprint : "");
-                    if (refreshSession()) ui.post(this::showControl);
-                    else ui.post(() -> showConnect(p, false));
+                    if (refreshSession()) uiHandler.post(this::showControl);
+                    else uiHandler.post(() -> showConnect(p, false));
                 } catch (Exception e) {
                     final String msg = ApiClient.friendlyError(e);
-                    ui.post(() -> { showConnect(p, false); setConnectStatus(msg, true); });
+                    uiHandler.post(() -> { showConnect(p, false); setConnectStatus(msg, true); });
                 }
             });
         } else {
@@ -572,11 +614,13 @@ public class MainActivity extends Activity {
         stopMonitor();
         screen = SCREEN_LOADING;
         LinearLayout root = screenRoot();
-        TextView title = text("PC Remote Control", 24, cText());
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-        connectStatus = text(message, 16, cMuted());
-        connectStatus.setPadding(0, dp(30), 0, 0);
+        root.setGravity(Gravity.CENTER);
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(ui.accent()));
+        root.addView(spinner, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        connectStatus = ui.text(message, 16, ui.text());
+        connectStatus.setGravity(Gravity.CENTER);
+        connectStatus.setPadding(0, ui.dp(18), 0, 0);
         root.addView(connectStatus);
         setScreen(root);
     }
@@ -585,47 +629,48 @@ public class MainActivity extends Activity {
         stopMonitor();
         screen = SCREEN_CONNECT;
         LinearLayout root = screenRoot();
+        root.addView(topBar(isNew ? "Новый компьютер" : "Подключение", isNew ? "Введите данные сервера" : p.name, new Runnable() {
+            @Override public void run() { showDevices(); }
+        }, null));
 
-        TextView title = text(isNew ? "Новый компьютер" : "Подключение", 24, cText());
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
+        LinearLayout body = addScroll(root, 1);
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(body);
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(scroll, scrollLp);
+        LinearLayout form = ui.card();
+        form.addView(ui.caption("Название компьютера"));
+        final EditText nameInput = ui.edit("Например, Домашний ПК", p.name, InputType.TYPE_CLASS_TEXT);
+        form.addView(nameInput);
 
-        body.addView(label("Название компьютера", 13, cMuted()));
-        final EditText nameInput = edit("Например, Домашний ПК", p.name, InputType.TYPE_CLASS_TEXT);
-        body.addView(nameInput);
+        form.addView(ui.caption("Адрес сервера в локальной сети"));
+        final EditText urlInput = ui.edit("https://192.168.1.20:8765", p.url, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        form.addView(urlInput);
 
-        body.addView(label("Адрес сервера", 13, cMuted()));
-        final EditText urlInput = edit("https://192.168.1.20:8765", p.url, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        body.addView(urlInput);
+        form.addView(ui.caption("PIN из окна сервера на ПК"));
+        final EditText pinInput = ui.edit("6–12 цифр", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        form.addView(pinInput);
 
-        body.addView(label("PIN из окна сервера на ПК", 13, cMuted()));
-        final EditText pinInput = edit("6–12 цифр", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        body.addView(pinInput);
+        form.addView(ui.caption("MAC-адрес для Wake-on-LAN (необязательно)"));
+        final EditText macInput = ui.edit("AA:BB:CC:DD:EE:FF", p.mac, InputType.TYPE_CLASS_TEXT);
+        form.addView(macInput);
 
-        body.addView(label("MAC-адрес для Wake-on-LAN (необязательно)", 13, cMuted()));
-        final EditText macInput = edit("AA:BB:CC:DD:EE:FF", p.mac, InputType.TYPE_CLASS_TEXT);
-        body.addView(macInput);
+        form.addView(ui.caption("Код подключения через интернет (необязательно)"));
+        final EditText relayInput = ui.edit("PCR1|релей|9443|комната|секрет", p.relayCode(), InputType.TYPE_CLASS_TEXT);
+        form.addView(relayInput);
+        body.addView(form);
 
-        body.addView(label("Код подключения через интернет (необязательно)", 13, cMuted()));
-        final EditText relayInput = edit("PCR1|релей|9443|комната|секрет", p.relayCode(), InputType.TYPE_CLASS_TEXT);
-        body.addView(relayInput);
-        body.addView(text("Код печатает сервер PC Remote Control в окне и в файле server-info.txt. Если код указан, адрес сервера вводить не нужно — соединение пойдёт через встроенный релей системы.", 12, cMuted()));
+        LinearLayout hintCard = ui.card();
+        hintCard.addView(ui.text("Код подключения печатает сервер PC Remote Control в окне и сохраняет в server-info.txt. Если код указан, адрес вводить не нужно — соединение пойдёт через встроенный релей системы.", 12.5f, ui.muted()));
+        TextView sec = ui.text("При первом подключении приложение покажет код безопасности сертификата — сравните его с кодом в окне сервера. PIN нигде не сохраняется.", 12.5f, ui.muted());
+        sec.setPadding(0, ui.dp(8), 0, 0);
+        hintCard.addView(sec);
+        body.addView(hintCard);
 
-        body.addView(text("HTTPS: при первом подключении приложение покажет код безопасности — сравните его с кодом в окне сервера. PIN нигде не сохраняется.", 12, cMuted()));
-
-        connectStatus = text("", 14, cMuted());
-        connectStatus.setPadding(0, dp(10), 0, dp(6));
+        connectStatus = ui.text("", 14, ui.muted());
+        connectStatus.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(4));
         body.addView(connectStatus);
 
-        body.addView(primaryButton("Подключиться", new Runnable() {
-            @Override public void run() {
+        TextView connect = ui.primary("Подключиться", R.drawable.ic_link);
+        connect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
                 String url = ApiClient.normalizeUrl(urlInput.getText().toString());
                 String pin = pinInput.getText().toString().trim();
                 String name = nameInput.getText().toString().trim();
@@ -650,17 +695,15 @@ public class MainActivity extends Activity {
                 saveProfile(p);
                 attemptConnect(p, pin);
             }
-        }));
-        body.addView(surfaceButton("Назад", new Runnable() {
-            @Override public void run() { showDevices(); }
-        }));
+        });
+        body.addView(connect);
         setScreen(root);
     }
 
     private void setConnectStatus(String message, boolean error) {
         if (connectStatus == null) return;
         connectStatus.setText(message);
-        connectStatus.setTextColor(error ? cDanger() : cMuted());
+        connectStatus.setTextColor(error ? ui.danger() : ui.muted());
     }
 
     private void attemptConnect(final Profile p, final String pin) {
@@ -673,26 +716,26 @@ public class MainActivity extends Activity {
                 final String actual = probe.fingerprint == null ? "" : probe.fingerprint;
                 if (https) {
                     if (actual.isEmpty()) {
-                        ui.post(() -> setConnectStatus("Сервер не прислал сертификат", true));
+                        uiHandler.post(() -> setConnectStatus("Сервер не прислал сертификат", true));
                         return;
                     }
                     if (p.fingerprint != null && !p.fingerprint.isEmpty()) {
                         if (!p.fingerprint.equalsIgnoreCase(actual)) {
-                            ui.post(() -> setConnectStatus("Сертификат сервера изменился! Подключение остановлено. Если вы переустанавливали сервер, сбросьте сертификат в «Диагностике».", true));
+                            uiHandler.post(() -> setConnectStatus("Сертификат сервера изменился! Подключение остановлено. Если вы переустанавливали сервер, сбросьте сертификат в «Диагностике».", true));
                             return;
                         }
-                        ui.post(() -> doLogin(p, pin, base));
+                        uiHandler.post(() -> doLogin(p, pin, base));
                     } else {
                         final String computed = ApiClient.shortCode(actual);
                         final String reported = probe.health == null ? "" : probe.health.optString("fingerprint", "");
-                        ui.post(() -> confirmFingerprint(p, pin, base, actual, computed, reported));
+                        uiHandler.post(() -> confirmFingerprint(p, pin, base, actual, computed, reported));
                     }
                 } else {
-                    ui.post(() -> confirmHttp(p, pin, base));
+                    uiHandler.post(() -> confirmHttp(p, pin, base));
                 }
             } catch (Exception e) {
                 final String msg = ApiClient.friendlyError(e);
-                ui.post(() -> setConnectStatus(msg, true));
+                uiHandler.post(() -> setConnectStatus(msg, true));
             }
         });
     }
@@ -726,7 +769,7 @@ public class MainActivity extends Activity {
     }
 
     private void doLogin(final Profile p, final String pin, final String base) {
-        ui.post(() -> setConnectStatus("Вход…", false));
+        uiHandler.post(() -> setConnectStatus("Вход…", false));
         io.execute(() -> {
             try {
                 ApiClient c = new ApiClient(base, "", base.startsWith("https://") ? p.fingerprint : "");
@@ -745,10 +788,10 @@ public class MainActivity extends Activity {
                 activeBaseUrl = base;
                 profile = p;
                 Profile.setActiveId(MainActivity.this, p.id);
-                ui.post(MainActivity.this::showControl);
+                uiHandler.post(MainActivity.this::showControl);
             } catch (Exception e) {
                 String msg = ApiClient.friendlyError(e);
-                ui.post(() -> setConnectStatus(msg, true));
+                uiHandler.post(() -> setConnectStatus(msg, true));
             }
         });
     }
@@ -797,7 +840,7 @@ public class MainActivity extends Activity {
     private void showActionError(Exception e) {
         final String msg = ApiClient.friendlyError(e);
         lastError = msg;
-        ui.post(() -> {
+        uiHandler.post(() -> {
             if (!destroyed) Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
         });
     }
@@ -827,14 +870,51 @@ public class MainActivity extends Activity {
         catch (Exception e) { showActionError(e); }
     }
 
+    // Mouse movement uses its own thread and coalesces deltas so the cursor
+    // never lags behind the finger.
     private void move(int dx, int dy) {
-        try { send("/api/move", new JSONObject().put("dx", dx).put("dy", dy)); }
-        catch (Exception e) { showActionError(e); }
+        if (dx == 0 && dy == 0) return;
+        pendingDx.addAndGet(dx);
+        pendingDy.addAndGet(dy);
+        scheduleMove();
     }
 
-    private void scroll(int dy) {
-        try { send("/api/scroll", new JSONObject().put("dy", dy)); }
-        catch (Exception e) { showActionError(e); }
+    private void scheduleMove() {
+        if (client == null) return;
+        if (!moveScheduled.compareAndSet(false, true)) return;
+        moveIo.execute(() -> {
+            try {
+                while (true) {
+                    int sx = pendingDx.getAndSet(0);
+                    int sy = pendingDy.getAndSet(0);
+                    if (sx == 0 && sy == 0) break;
+                    sx = Math.max(-300, Math.min(300, sx));
+                    sy = Math.max(-300, Math.min(300, sy));
+                    try {
+                        callPost("/api/move", new JSONObject().put("dx", sx).put("dy", sy));
+                    } catch (Exception e) {
+                        pendingDx.set(0);
+                        pendingDy.set(0);
+                        showActionError(e);
+                        break;
+                    }
+                }
+            } finally {
+                moveScheduled.set(false);
+            }
+            if (pendingDx.get() != 0 || pendingDy.get() != 0) scheduleMove();
+        });
+    }
+
+    private void scroll(final int clicks) {
+        if (clicks == 0) return;
+        moveIo.execute(() -> {
+            try {
+                callPost("/api/scroll", new JSONObject().put("dy", clicks));
+            } catch (Exception e) {
+                showActionError(e);
+            }
+        });
     }
 
     // ------------------------------------------------------------------
@@ -847,46 +927,27 @@ public class MainActivity extends Activity {
         if (profile == null || client == null) { showDevices(); return; }
 
         LinearLayout root = screenRoot();
+        root.addView(topBar(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name,
+                "Проверка связи…", new Runnable() {
+                    @Override public void run() { stopMonitor(); flushTyped(); showDevices(); }
+                }, new Runnable() {
+                    @Override public void run() { showControlMenu(); }
+                }));
 
-        // Header
-        LinearLayout header = row();
-        TextView back = button("◀", cSurface2(), cText(), new Runnable() {
-            @Override public void run() { stopMonitor(); flushTyped(); showDevices(); }
-        });
-        back.setPadding(dp(12), dp(6), dp(12), dp(6));
-        header.addView(back);
-        LinearLayout titles = new LinearLayout(this);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setPadding(dp(10), 0, dp(6), 0);
-        TextView name = text(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name, 18, cText());
-        name.setTypeface(Typeface.DEFAULT_BOLD);
-        name.setSingleLine(true);
-        titles.addView(name);
-        statusView = text("● Подключено", 12, cSuccess());
-        titles.addView(statusView);
-        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView menu = button("⋮", cSurface2(), cText(), new Runnable() {
-            @Override public void run() { showControlMenu(); }
-        });
-        menu.setPadding(dp(14), dp(6), dp(14), dp(6));
-        header.addView(menu);
-        root.addView(header);
-
-        // Tabs
         HorizontalScrollView tabScroll = new HorizontalScrollView(this);
         tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setPadding(0, ui.dp(6), 0, ui.dp(2));
         tabScroll.addView(tabBar);
-        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tabLp.setMargins(0, dp(8), 0, dp(4));
-        root.addView(tabScroll, tabLp);
+        root.addView(tabScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        contentBox = new LinearLayout(this);
-        contentBox.setOrientation(LinearLayout.VERTICAL);
-        contentBox.setPadding(0, dp(6), 0, dp(24));
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        contentBox = ui.column();
+        contentBox.setPadding(0, ui.dp(6), 0, ui.dp(24));
         scroll.addView(contentBox);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -899,29 +960,38 @@ public class MainActivity extends Activity {
     }
 
     private void showControlMenu() {
-        String[] items = {"Диагностика соединения", "Проверить связь", dark ? "Светлая тема" : "Тёмная тема", "Сменить компьютер", "Отключиться"};
+        String[] items = {"Диагностика соединения", "Проверить связь", dark ? "Светлая тема" : "Тёмная тема", "Настройки", "Сменить компьютер", "Отключиться"};
         new AlertDialog.Builder(this).setTitle("Меню").setItems(items, (d, which) -> {
             if (which == 0) showDiagnostics();
-            else if (which == 1) {
-                io.execute(() -> {
-                    long t0 = SystemClock.elapsedRealtime();
-                    try {
-                        JSONObject h = client.health();
-                        long ms = SystemClock.elapsedRealtime() - t0;
-                        lastLatency = ms;
-                        serverVersion = h.optString("version", "");
-                        serverHostname = h.optString("hostname", "");
-                        serverTls = h.optBoolean("tls", false);
-                        ui.post(() -> { setConnection(true, "Онлайн · " + ms + " мс"); Toast.makeText(this, "Связь есть · " + ms + " мс", Toast.LENGTH_SHORT).show(); });
-                    } catch (Exception e) {
-                        ui.post(() -> { setConnection(false, "Нет связи"); Toast.makeText(this, ApiClient.friendlyError(e), Toast.LENGTH_LONG).show(); });
-                    }
+            else if (which == 1) checkConnectionNow();
+            else if (which == 2) applyThemePreference(!dark);
+            else if (which == 3) showSettings();
+            else if (which == 4) { stopMonitor(); flushTyped(); showDevices(); }
+            else if (which == 5) disconnect();
+        }).show();
+    }
+
+    private void checkConnectionNow() {
+        io.execute(() -> {
+            long t0 = SystemClock.elapsedRealtime();
+            try {
+                JSONObject h = client.health();
+                long ms = SystemClock.elapsedRealtime() - t0;
+                lastLatency = ms;
+                serverVersion = h.optString("version", "");
+                serverHostname = h.optString("hostname", "");
+                serverTls = h.optBoolean("tls", false);
+                uiHandler.post(() -> {
+                    setConnection(true, "Онлайн · " + ms + " мс");
+                    Toast.makeText(this, "Связь есть · " + ms + " мс", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    setConnection(false, "Нет связи");
+                    Toast.makeText(this, ApiClient.friendlyError(e), Toast.LENGTH_LONG).show();
                 });
             }
-            else if (which == 2) applyThemePreference(!dark);
-            else if (which == 3) { stopMonitor(); flushTyped(); showDevices(); }
-            else if (which == 4) { disconnect(); }
-        }).show();
+        });
     }
 
     private void disconnect() {
@@ -944,13 +1014,18 @@ public class MainActivity extends Activity {
             boolean selected = i == currentTab;
             TextView tab = new TextView(this);
             tab.setText(TAB_TITLES[i]);
-            tab.setTextSize(14);
+            tab.setTextSize(13.5f);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(14), dp(9), dp(14), dp(9));
-            tab.setTextColor(selected ? cOnAccent() : cText());
-            tab.setBackground(rounded(selected ? cAccent() : cSurface(), 18, selected ? 0 : cBorder()));
+            tab.setSingleLine(true);
+            tab.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
+            tab.setTextColor(selected ? ui.onAccent() : ui.text());
+            tab.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            tab.setCompoundDrawablesWithIntrinsicBounds(TAB_ICONS[i], 0, 0, 0);
+            tab.setCompoundDrawablePadding(ui.dp(6));
+            tab.setCompoundDrawableTintList(ColorStateList.valueOf(selected ? ui.onAccent() : ui.muted()));
+            tab.setBackground(selected ? ui.gradientRipple(ui.accent(), ui.accent2(), 22) : ui.ripple(ui.surface(), 22, ui.border()));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(dp(3), 0, dp(3), 0);
+            lp.setMargins(ui.dp(3), 0, ui.dp(3), 0);
             tab.setLayoutParams(lp);
             tab.setClickable(true);
             tab.setOnClickListener(new View.OnClickListener() {
@@ -968,6 +1043,7 @@ public class MainActivity extends Activity {
 
     private void renderTab() {
         if (contentBox == null) return;
+        stopScreenStream();
         contentBox.removeAllViews();
         progressBar = null;
         progressText = null;
@@ -980,75 +1056,197 @@ public class MainActivity extends Activity {
             case 2: buildMediaTab(); break;
             case 3: buildPowerTab(); break;
             case 4: buildFilesTab(); break;
-            default: buildPcTab(); break;
+            case 5: buildPcTab(); break;
+            default: buildScreenTab(); break;
         }
+    }
+
+    // -- Screen tab -----------------------------------------------------
+
+    private void stopScreenStream() {
+        screenGen++;
+        screenView = null;
+        screenInfo = null;
+    }
+
+    private void startScreenStream() {
+        final int gen = ++screenGen;
+        pollScreen(gen);
+    }
+
+    private byte[] callGetBytes(String path) throws Exception {
+        try {
+            return client.getBytes(path);
+        } catch (ApiClient.ApiException e) {
+            if (e.code == 401 && refreshSession()) return client.getBytes(path);
+            throw e;
+        }
+    }
+
+    private void pollScreen(final int gen) {
+        if (destroyed || gen != screenGen || client == null) return;
+        screenIo.execute(() -> {
+            long t0 = SystemClock.elapsedRealtime();
+            try {
+                byte[] data = callGetBytes("/api/screen?quality=55&max_width=1280");
+                final Bitmap frame = BitmapFactory.decodeByteArray(data, 0, data.length);
+                if (frame == null) throw new java.io.IOException("Некорректный кадр экрана");
+                final long ms = SystemClock.elapsedRealtime() - t0;
+                if (gen != screenGen) { frame.recycle(); return; }
+                uiHandler.post(() -> {
+                    if (gen != screenGen || screenView == null) { frame.recycle(); return; }
+                    screenView.setImageBitmap(frame);
+                    if (screenInfo != null) screenInfo.setText("Экран ПК · " + frame.getWidth() + "×" + frame.getHeight() + " · кадр " + ms + " мс");
+                    int delay = (int) Math.max(50, 280 - ms);
+                    uiHandler.postDelayed(() -> pollScreen(gen), delay);
+                });
+            } catch (Exception e) {
+                if (gen != screenGen) return;
+                final String msg = ApiClient.friendlyError(e);
+                uiHandler.post(() -> {
+                    if (gen != screenGen) return;
+                    if (screenInfo != null) screenInfo.setText("Нет изображения: " + msg);
+                    uiHandler.postDelayed(() -> pollScreen(gen), 1500);
+                });
+            }
+        });
+    }
+
+    private void clickOnScreen(float tx, float ty, String button, int count) {
+        if (screenView == null) return;
+        Drawable d = screenView.getDrawable();
+        int vw = screenView.getWidth(), vh = screenView.getHeight();
+        if (d == null || vw <= 0 || vh <= 0) return;
+        float iw = d.getIntrinsicWidth(), ih = d.getIntrinsicHeight();
+        if (iw <= 0 || ih <= 0) return;
+        float scale = Math.min(vw / iw, vh / ih);
+        float dw = iw * scale, dh = ih * scale;
+        float left = (vw - dw) / 2f, top = (vh - dh) / 2f;
+        float nx = (tx - left) / dw, ny = (ty - top) / dh;
+        if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) return;
+        try {
+            send("/api/click_at", new JSONObject().put("x", nx).put("y", ny).put("button", button).put("count", count));
+        } catch (Exception e) { showActionError(e); }
+    }
+
+    private void buildScreenTab() {
+        screenInfo = ui.text("Загрузка экрана…", 12.5f, ui.muted());
+        screenInfo.setPadding(ui.dp(4), ui.dp(6), 0, ui.dp(4));
+        contentBox.addView(screenInfo);
+
+        screenView = new ImageView(this);
+        screenView.setAdjustViewBounds(true);
+        screenView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        screenView.setBackground(ui.rounded(Color.BLACK, 16, ui.border(), 1));
+        screenView.setMinimumHeight(ui.dp(200));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, ui.dp(4), 0, ui.dp(8));
+        contentBox.addView(screenView, lp);
+
+        final GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onSingleTapUp(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "left", 1); return true; }
+            @Override public boolean onDoubleTap(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "left", 2); return true; }
+            @Override public void onLongPress(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "right", 1); }
+        });
+        screenView.setOnTouchListener((v, event) -> detector.onTouchEvent(event));
+
+        LinearLayout actions = ui.row();
+        TextView refresh = ui.soft("Обновить", R.drawable.ic_refresh);
+        refresh.setOnClickListener(v -> { stopScreenStream(); buildScreenTab(); });
+        ui.addWeighted(actions, refresh, 1f);
+        contentBox.addView(actions);
+
+        TextView hint = ui.caption("Нажмите на экран — клик в эту точку · долгое нажатие — правый клик · двойное нажатие — двойной клик. Кадры обновляются автоматически.");
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), 0);
+        contentBox.addView(hint);
+        startScreenStream();
     }
 
     // -- Mouse tab ------------------------------------------------------
 
     private void buildMouseTab() {
-        TextView hint = text("Один палец — движение · тап — ЛКМ · двойной тап — 2×ЛКМ · два пальца — прокрутка · два пальца тап — ПКМ · долгое нажатие — перетаскивание", 12, cMuted());
-        hint.setPadding(0, 0, 0, dp(6));
-        contentBox.addView(hint);
-
-        TouchpadView pad = new TouchpadView(this, cBorder(), cMuted(), cAccent());
+        TouchpadView pad = new TouchpadView(this, ui.border(), ui.muted(), ui.accent());
         float saved = prefs.getFloat("sensitivity", 1.8f);
         pad.setSensitivity(saved);
-        pad.setBackground(rounded(cSurface(), 14, cBorder()));
+        pad.setBackground(ui.rounded(ui.surface(), 22, ui.border(), 1));
+        pad.setElevation(ui.dp(1));
         pad.setListener(new TouchpadView.Listener() {
             @Override public void onMove(int dx, int dy) { move(dx, dy); }
-            @Override public void onTap(String action) { MainActivity.this.action(action); }
+            @Override public void onTap(String actionName) { action(actionName); }
             @Override public void onScroll(int clicks) { scroll(clicks); }
-            @Override public void onDrag(boolean pressed) { MainActivity.this.action(pressed ? "mousedown" : "mouseup"); }
+            @Override public void onDrag(boolean pressed) { action(pressed ? "mousedown" : "mouseup"); }
         });
-        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250));
-        padLp.setMargins(0, dp(4), 0, dp(8));
+        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(300));
+        padLp.setMargins(0, ui.dp(6), 0, ui.dp(10));
         contentBox.addView(pad, padLp);
 
-        LinearLayout r1 = row();
-        addWeighted(r1, primaryButton("ЛКМ", new Runnable() { @Override public void run() { action("click"); } }), 1f);
-        addWeighted(r1, surfaceButton("ПКМ", new Runnable() { @Override public void run() { action("rightclick"); } }), 1f);
-        contentBox.addView(r1);
+        LinearLayout clicks = ui.row();
+        LinearLayout clickTile = ui.tile(R.drawable.ic_mouse, "ЛКМ", Ui.STYLE_PRIMARY);
+        clickTile.setOnClickListener(v -> action("click"));
+        ui.addWeighted(clicks, clickTile, 1f);
+        LinearLayout rightTile = ui.tile(R.drawable.ic_gesture, "ПКМ", Ui.STYLE_SURFACE);
+        rightTile.setOnClickListener(v -> action("rightclick"));
+        ui.addWeighted(clicks, rightTile, 1f);
+        LinearLayout middleTile = ui.tile(R.drawable.ic_bolt, "Средняя", Ui.STYLE_SURFACE);
+        middleTile.setOnClickListener(v -> action("middleclick"));
+        ui.addWeighted(clicks, middleTile, 1f);
+        LinearLayout doubleTile = ui.tile(R.drawable.ic_check, "Двойной", Ui.STYLE_SURFACE);
+        doubleTile.setOnClickListener(v -> action("doubleclick"));
+        ui.addWeighted(clicks, doubleTile, 1f);
+        contentBox.addView(clicks);
 
-        LinearLayout r2 = row();
-        addWeighted(r2, surfaceButton("Средняя", new Runnable() { @Override public void run() { action("middleclick"); } }), 1f);
-        addWeighted(r2, surfaceButton("Двойной", new Runnable() { @Override public void run() { action("doubleclick"); } }), 1f);
-        contentBox.addView(r2);
+        LinearLayout scrollRow = ui.row();
+        TextView up = ui.soft("Прокрутка ↑", 0);
+        up.setOnClickListener(v -> action("scrollup"));
+        ui.addWeighted(scrollRow, up, 1f);
+        TextView down = ui.soft("Прокрутка ↓", 0);
+        down.setOnClickListener(v -> action("scrolldown"));
+        ui.addWeighted(scrollRow, down, 1f);
+        contentBox.addView(scrollRow);
 
-        LinearLayout r3 = row();
-        addWeighted(r3, surfaceButton("Прокрутка ↑", new Runnable() { @Override public void run() { action("scrollup"); } }), 1f);
-        addWeighted(r3, surfaceButton("Прокрутка ↓", new Runnable() { @Override public void run() { action("scrolldown"); } }), 1f);
-        contentBox.addView(r3);
-
-        final TextView sensLabel = text("Чувствительность: " + String.format(Locale.US, "%.1f", saved) + "×", 13, cMuted());
-        sensLabel.setPadding(0, dp(10), 0, 0);
-        contentBox.addView(sensLabel);
+        LinearLayout sensCard = ui.card();
+        LinearLayout sensHead = ui.row();
+        sensHead.addView(ui.bold("Чувствительность", 14.5f, ui.text()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView sensValue = ui.badge(String.format(Locale.US, "%.1f×", saved), ui.accent(), ui.accentSoft());
+        sensHead.addView(sensValue);
+        sensCard.addView(sensHead);
         SeekBar seek = new SeekBar(this);
         seek.setMax(350);
         seek.setProgress(Math.max(0, Math.min(350, Math.round(saved * 100) - 50)));
+        seek.setProgressTintList(ColorStateList.valueOf(ui.accent()));
+        seek.setThumbTintList(ColorStateList.valueOf(ui.accent()));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
+        seek.setPadding(0, ui.dp(8), 0, 0);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 float sens = (value + 50) / 100f;
                 pad.setSensitivity(sens);
-                sensLabel.setText("Чувствительность: " + String.format(Locale.US, "%.1f", sens) + "×");
+                sensValue.setText(String.format(Locale.US, "%.1f×", sens));
                 prefs.edit().putFloat("sensitivity", sens).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { }
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
-        contentBox.addView(seek);
+        sensCard.addView(seek);
+        contentBox.addView(sensCard);
+
+        TextView hint = ui.caption("Один палец — движение мыши · тап — клик · двойной тап — двойной клик · два пальца — прокрутка · тап двумя пальцами — ПКМ · долгое нажатие — перетаскивание.");
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), 0);
+        contentBox.addView(hint);
     }
 
     // -- Keyboard tab ---------------------------------------------------
 
     private void queueChar(String value) {
         typeBuffer.append(value);
-        ui.removeCallbacks(flushRunnable);
-        ui.postDelayed(flushRunnable, 280);
+        uiHandler.removeCallbacks(flushRunnable);
+        uiHandler.postDelayed(flushRunnable, 260);
     }
 
     private void flushTyped() {
-        ui.removeCallbacks(flushRunnable);
+        uiHandler.removeCallbacks(flushRunnable);
         if (typeBuffer.length() == 0) return;
         final String chunk = typeBuffer.toString();
         typeBuffer.setLength(0);
@@ -1063,66 +1261,99 @@ public class MainActivity extends Activity {
     }
 
     private void buildKeyboardTab() {
-        contentBox.addView(label("Ввод текста", 15, cText()));
-        final EditText input = edit("Любой текст, включая русский", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        LinearLayout inputCard = ui.card();
+        inputCard.addView(ui.bold("Ввод текста", 15, ui.text()));
+        final EditText input = ui.edit("Любой текст, включая русский", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setSingleLine(false);
         input.setMinLines(2);
-        contentBox.addView(input);
-        contentBox.addView(primaryButton("Ввести текст на ПК", new Runnable() {
-            @Override public void run() {
-                String value = input.getText().toString();
-                if (!value.isEmpty()) { type(value); input.setText(""); }
-            }
-        }));
+        input.setGravity(Gravity.TOP);
+        inputCard.addView(input);
+        TextView sendBtn = ui.primary("Ввести текст на ПК", R.drawable.ic_send);
+        sendBtn.setOnClickListener(v -> {
+            String value = input.getText().toString();
+            if (!value.isEmpty()) { type(value); input.setText(""); }
+        });
+        inputCard.addView(sendBtn);
+        contentBox.addView(inputCard);
 
-        contentBox.addView(label("Экранная клавиатура (RU / EN)", 15, cText()));
-        KeyboardView keyboard = new KeyboardView(this, cSurface(), cSurface2(), cText(), cAccent(), cOnAccent());
+        contentBox.addView(ui.section("Экранная клавиатура RU / EN"));
+        LinearLayout kbCard = ui.card();
+        kbCard.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+        KeyboardView keyboard = new KeyboardView(this, ui.surface2(), ui.surface(), ui.text(), ui.accent(), ui.onAccent());
         keyboard.setListener(new KeyboardView.Listener() {
             @Override public void onChar(String value) { queueChar(value); }
             @Override public void onKey(String keyName) { flushTyped(); key(keyName); }
             @Override public void onCombo(String combo) { flushTyped(); key(combo); }
         });
-        contentBox.addView(keyboard);
+        kbCard.addView(keyboard);
+        contentBox.addView(kbCard);
 
-        LinearLayout arrows = row();
-        addWeighted(arrows, surfaceButton("←", new Runnable() { @Override public void run() { flushTyped(); key("left"); } }), 1f);
-        addWeighted(arrows, surfaceButton("↑", new Runnable() { @Override public void run() { flushTyped(); key("up"); } }), 1f);
-        addWeighted(arrows, surfaceButton("↓", new Runnable() { @Override public void run() { flushTyped(); key("down"); } }), 1f);
-        addWeighted(arrows, surfaceButton("→", new Runnable() { @Override public void run() { flushTyped(); key("right"); } }), 1f);
+        contentBox.addView(ui.section("Навигация"));
+        LinearLayout arrows = ui.row();
+        String[] arrowLabels = {"←", "↑", "↓", "→"};
+        String[] arrowKeys = {"left", "up", "down", "right"};
+        for (int i = 0; i < arrowLabels.length; i++) {
+            final String keyName = arrowKeys[i];
+            TextView b = ui.secondary(arrowLabels[i], 0);
+            b.setOnClickListener(v -> { flushTyped(); key(keyName); });
+            ui.addWeighted(arrows, b, 1f);
+        }
         contentBox.addView(arrows);
-
-        LinearLayout nav = row();
-        addWeighted(nav, surfaceButton("Home", new Runnable() { @Override public void run() { flushTyped(); key("home"); } }), 1f);
-        addWeighted(nav, surfaceButton("End", new Runnable() { @Override public void run() { flushTyped(); key("end"); } }), 1f);
-        addWeighted(nav, surfaceButton("PgUp", new Runnable() { @Override public void run() { flushTyped(); key("pageup"); } }), 1f);
-        addWeighted(nav, surfaceButton("PgDn", new Runnable() { @Override public void run() { flushTyped(); key("pagedown"); } }), 1f);
+        LinearLayout nav = ui.row();
+        String[] navLabels = {"Home", "End", "PgUp", "PgDn"};
+        String[] navKeys = {"home", "end", "pageup", "pagedown"};
+        for (int i = 0; i < navLabels.length; i++) {
+            final String keyName = navKeys[i];
+            TextView b = ui.secondary(navLabels[i], 0);
+            b.setOnClickListener(v -> { flushTyped(); key(keyName); });
+            ui.addWeighted(nav, b, 1f);
+        }
         contentBox.addView(nav);
     }
 
     // -- Media tab ------------------------------------------------------
 
     private void buildMediaTab() {
-        contentBox.addView(label("Мультимедиа", 15, cText()));
-        LinearLayout r1 = row();
-        addWeighted(r1, primaryButton("⏯ Пауза / Пуск", new Runnable() { @Override public void run() { key("playpause"); } }), 1f);
-        addWeighted(r1, surfaceButton("⏹ Стоп", new Runnable() { @Override public void run() { key("stop"); } }), 1f);
-        contentBox.addView(r1);
-        LinearLayout r2 = row();
-        addWeighted(r2, surfaceButton("⏮ Предыдущий", new Runnable() { @Override public void run() { key("prevtrack"); } }), 1f);
-        addWeighted(r2, surfaceButton("⏭ Следующий", new Runnable() { @Override public void run() { key("nexttrack"); } }), 1f);
-        contentBox.addView(r2);
+        contentBox.addView(ui.section("Мультимедиа"));
+        LinearLayout top = ui.row();
+        LinearLayout playTile = ui.tile(R.drawable.ic_play, "Пауза / Пуск", Ui.STYLE_PRIMARY);
+        playTile.setOnClickListener(v -> key("playpause"));
+        ui.addWeighted(top, playTile, 1.5f);
+        LinearLayout stopTile = ui.tile(R.drawable.ic_stop, "Стоп", Ui.STYLE_SURFACE);
+        stopTile.setOnClickListener(v -> key("stop"));
+        ui.addWeighted(top, stopTile, 1f);
+        contentBox.addView(top);
 
-        contentBox.addView(label("Громкость", 15, cText()));
-        LinearLayout r3 = row();
-        addWeighted(r3, surfaceButton("🔉 −", new Runnable() { @Override public void run() { key("volumedown"); } }), 1f);
-        addWeighted(r3, surfaceButton("🔇 Без звука", new Runnable() { @Override public void run() { key("volumemute"); } }), 1f);
-        addWeighted(r3, surfaceButton("🔊 +", new Runnable() { @Override public void run() { key("volumeup"); } }), 1f);
-        contentBox.addView(r3);
+        LinearLayout tracks = ui.row();
+        LinearLayout prevTile = ui.tile(R.drawable.ic_prev, "Предыдущий", Ui.STYLE_SURFACE);
+        prevTile.setOnClickListener(v -> key("prevtrack"));
+        ui.addWeighted(tracks, prevTile, 1f);
+        LinearLayout nextTile = ui.tile(R.drawable.ic_next, "Следующий", Ui.STYLE_SURFACE);
+        nextTile.setOnClickListener(v -> key("nexttrack"));
+        ui.addWeighted(tracks, nextTile, 1f);
+        contentBox.addView(tracks);
 
-        LinearLayout r4 = row();
-        addWeighted(r4, surfaceButton("Громкость −5", new Runnable() { @Override public void run() { for (int i = 0; i < 5; i++) key("volumedown"); } }), 1f);
-        addWeighted(r4, surfaceButton("Громкость +5", new Runnable() { @Override public void run() { for (int i = 0; i < 5; i++) key("volumeup"); } }), 1f);
-        contentBox.addView(r4);
+        contentBox.addView(ui.section("Громкость"));
+        LinearLayout volume = ui.row();
+        LinearLayout downTile = ui.tile(R.drawable.ic_vol_down, "Тише", Ui.STYLE_SURFACE);
+        downTile.setOnClickListener(v -> key("volumedown"));
+        ui.addWeighted(volume, downTile, 1f);
+        LinearLayout muteTile = ui.tile(R.drawable.ic_vol_off, "Без звука", Ui.STYLE_SURFACE);
+        muteTile.setOnClickListener(v -> key("volumemute"));
+        ui.addWeighted(volume, muteTile, 1f);
+        LinearLayout upTile = ui.tile(R.drawable.ic_vol_up, "Громче", Ui.STYLE_PRIMARY);
+        upTile.setOnClickListener(v -> key("volumeup"));
+        ui.addWeighted(volume, upTile, 1f);
+        contentBox.addView(volume);
+
+        LinearLayout volume5 = ui.row();
+        TextView minus5 = ui.soft("Громкость −5", 0);
+        minus5.setOnClickListener(v -> { for (int i = 0; i < 5; i++) key("volumedown"); });
+        ui.addWeighted(volume5, minus5, 1f);
+        TextView plus5 = ui.soft("Громкость +5", 0);
+        plus5.setOnClickListener(v -> { for (int i = 0; i < 5; i++) key("volumeup"); });
+        ui.addWeighted(volume5, plus5, 1f);
+        contentBox.addView(volume5);
     }
 
     // -- Power tab ------------------------------------------------------
@@ -1134,46 +1365,75 @@ public class MainActivity extends Activity {
     }
 
     private void buildPowerTab() {
-        contentBox.addView(label("Питание и блокировка", 15, cText()));
-        contentBox.addView(surfaceButton("🔒 Заблокировать ПК", new Runnable() { @Override public void run() { action("lock"); } }));
-        contentBox.addView(surfaceButton("🌙 Спящий режим", new Runnable() {
-            @Override public void run() { confirmPower("sleep", "Спящий режим", "Перевести компьютер в спящий режим?"); }
-        }));
-        contentBox.addView(surfaceButton("💤 Гибернация", new Runnable() {
-            @Override public void run() { confirmPower("hibernate", "Гибернация", "Перевести компьютер в режим гибернации?"); }
-        }));
-        contentBox.addView(surfaceButton("🔄 Перезагрузить (через 15 секунд)", new Runnable() {
-            @Override public void run() { confirmPower("restart", "Перезагрузка", "Перезагрузить компьютер через 15 секунд?"); }
-        }));
-        contentBox.addView(dangerButton("⏻ Выключить (через 15 секунд)", new Runnable() {
-            @Override public void run() { confirmPower("shutdown", "Выключение", "Выключить компьютер через 15 секунд?"); }
-        }));
-        contentBox.addView(surfaceButton("✖ Отменить выключение / перезагрузку", new Runnable() { @Override public void run() { action("cancel_shutdown"); } }));
-        contentBox.addView(text("Действия питания выполняются на компьютере. Выключение и перезагрузка запускаются с задержкой 15 секунд — её можно отменить.", 12, cMuted()));
+        contentBox.addView(ui.section("Питание и блокировка"));
+        LinearLayout row1 = ui.row();
+        LinearLayout lock = ui.tile(R.drawable.ic_lock, "Заблокировать", Ui.STYLE_SOFT);
+        lock.setOnClickListener(v -> action("lock"));
+        ui.addWeighted(row1, lock, 1f);
+        LinearLayout sleep = ui.tile(R.drawable.ic_moon, "Спящий режим", Ui.STYLE_SURFACE);
+        sleep.setOnClickListener(v -> confirmPower("sleep", "Спящий режим", "Перевести компьютер в спящий режим?"));
+        ui.addWeighted(row1, sleep, 1f);
+        contentBox.addView(row1);
+
+        LinearLayout row2 = ui.row();
+        LinearLayout hibernate = ui.tile(R.drawable.ic_stop, "Гибернация", Ui.STYLE_SURFACE);
+        hibernate.setOnClickListener(v -> confirmPower("hibernate", "Гибернация", "Перевести компьютер в режим гибернации?"));
+        ui.addWeighted(row2, hibernate, 1f);
+        LinearLayout restart = ui.tile(R.drawable.ic_refresh, "Перезагрузка", Ui.STYLE_SURFACE);
+        restart.setOnClickListener(v -> confirmPower("restart", "Перезагрузка", "Перезагрузить компьютер через 15 секунд?"));
+        ui.addWeighted(row2, restart, 1f);
+        contentBox.addView(row2);
+
+        LinearLayout row3 = ui.row();
+        LinearLayout shutdown = ui.tile(R.drawable.ic_power, "Выключить", Ui.STYLE_DANGER);
+        shutdown.setOnClickListener(v -> confirmPower("shutdown", "Выключение", "Выключить компьютер через 15 секунд?"));
+        ui.addWeighted(row3, shutdown, 1f);
+        LinearLayout cancel = ui.tile(R.drawable.ic_check, "Отменить", Ui.STYLE_SUCCESS);
+        cancel.setOnClickListener(v -> action("cancel_shutdown"));
+        ui.addWeighted(row3, cancel, 1f);
+        contentBox.addView(row3);
+
+        TextView note = ui.caption("Выключение и перезагрузка запускаются с задержкой 15 секунд — её можно отменить кнопкой «Отменить».");
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), 0);
+        contentBox.addView(note);
     }
 
     // -- Files tab ------------------------------------------------------
 
     private void buildFilesTab() {
-        contentBox.addView(label("Передача файлов", 15, cText()));
-        progressText = text("", 13, cMuted());
-        contentBox.addView(progressText);
+        LinearLayout uploadCard = ui.card();
+        uploadCard.addView(ui.bold("Передача файлов", 15, ui.text()));
+        progressText = ui.text("Файлы на ПК хранятся в папке Downloads\\PCRemote.", 12.5f, ui.muted());
+        progressText.setPadding(0, ui.dp(4), 0, ui.dp(6));
+        uploadCard.addView(progressText);
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
+        progressBar.setProgressTintList(ColorStateList.valueOf(ui.accent()));
+        progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
         progressBar.setVisibility(View.GONE);
-        contentBox.addView(progressBar);
-        contentBox.addView(primaryButton("📤 Отправить файл на ПК", new Runnable() { @Override public void run() { chooseFile(); } }));
-        contentBox.addView(surfaceButton("🔄 Обновить список файлов", new Runnable() { @Override public void run() { refreshFiles(); } }));
-        contentBox.addView(text("Файлы на ПК хранятся в папке Downloads\\PCRemote. Скачанные с ПК файлы сохраняются в Downloads/PCRemote на телефоне.", 12, cMuted()));
-        filesBox = new LinearLayout(this);
-        filesBox.setOrientation(LinearLayout.VERTICAL);
-        filesBox.setPadding(0, dp(8), 0, 0);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8));
+        pbLp.setMargins(0, ui.dp(4), 0, ui.dp(8));
+        uploadCard.addView(progressBar, pbLp);
+        TextView uploadBtn = ui.primary("Отправить файл на ПК", R.drawable.ic_upload);
+        uploadBtn.setOnClickListener(v -> chooseFile());
+        uploadCard.addView(uploadBtn);
+        contentBox.addView(uploadCard);
+
+        LinearLayout refreshRow = ui.row();
+        TextView refreshBtn = ui.secondary("Обновить список файлов", R.drawable.ic_refresh);
+        refreshBtn.setOnClickListener(v -> refreshFiles());
+        ui.addWeighted(refreshRow, refreshBtn, 1f);
+        contentBox.addView(refreshRow);
+
+        filesBox = ui.column();
+        filesBox.setPadding(0, ui.dp(6), 0, 0);
         contentBox.addView(filesBox);
         refreshFiles();
     }
 
     private void setProgress(final int percent, final String textValue) {
-        ui.post(() -> {
+        uiHandler.post(() -> {
             if (progressBar == null) return;
             if (percent < 0) {
                 progressBar.setVisibility(View.GONE);
@@ -1220,7 +1480,7 @@ public class MainActivity extends Activity {
         final long size = fileSize(uri);
         if (size < 0) { Toast.makeText(this, "Не удалось определить размер файла", Toast.LENGTH_LONG).show(); return; }
         setProgress(0, "Отправка «" + name + "»: 0%");
-        io.execute(() -> {
+        fileIo.execute(() -> {
             boolean retried = false;
             while (true) {
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -1232,7 +1492,7 @@ public class MainActivity extends Activity {
                         }
                     });
                     setProgress(-1, "Файл отправлен: " + name);
-                    ui.post(() -> {
+                    uiHandler.post(() -> {
                         if (!destroyed) Toast.makeText(MainActivity.this, "Файл отправлен: " + name, Toast.LENGTH_SHORT).show();
                         refreshFiles();
                     });
@@ -1257,14 +1517,14 @@ public class MainActivity extends Activity {
             try {
                 JSONObject r = callGet("/api/files");
                 final JSONArray files = r.getJSONArray("files");
-                ui.post(() -> renderFiles(files));
+                uiHandler.post(() -> renderFiles(files));
             } catch (Exception e) {
                 final String msg = ApiClient.friendlyError(e);
-                ui.post(() -> {
+                uiHandler.post(() -> {
                     if (filesBox != null) {
                         filesBox.removeAllViews();
-                        TextView error = text("Не удалось получить список: " + msg, 13, cDanger());
-                        error.setPadding(0, dp(8), 0, 0);
+                        TextView error = ui.text("Не удалось получить список: " + msg, 13, ui.danger());
+                        error.setPadding(0, ui.dp(8), 0, 0);
                         filesBox.addView(error);
                     }
                 });
@@ -1276,8 +1536,9 @@ public class MainActivity extends Activity {
         if (filesBox == null) return;
         filesBox.removeAllViews();
         if (files.length() == 0) {
-            TextView empty = text("Папка PCRemote на ПК пока пуста.", 13, cMuted());
-            empty.setPadding(0, dp(8), 0, 0);
+            TextView empty = ui.caption("Папка PCRemote на ПК пока пуста.");
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, ui.dp(18), 0, ui.dp(10));
             filesBox.addView(empty);
             return;
         }
@@ -1286,15 +1547,34 @@ public class MainActivity extends Activity {
                 final JSONObject file = files.getJSONObject(i);
                 final String name = file.getString("name");
                 long size = file.optLong("size", 0);
-                LinearLayout box = card();
-                TextView title = text(name, 14, cText());
-                title.setTypeface(Typeface.DEFAULT_BOLD);
-                box.addView(title);
-                box.addView(text(formatSize(size), 12, cMuted()));
-                LinearLayout actions = row();
-                addWeighted(actions, primaryButton("⬇ Скачать", new Runnable() { @Override public void run() { download(name); } }), 1f);
-                addWeighted(actions, button("Удалить", cSurface2(), cDanger(), new Runnable() { @Override public void run() { confirmDeleteFile(name); } }), 0.7f);
-                box.addView(actions);
+                LinearLayout box = ui.card();
+                LinearLayout head = ui.row();
+                LinearLayout iconBox = new LinearLayout(this);
+                iconBox.setGravity(Gravity.CENTER);
+                iconBox.setBackground(ui.rounded(ui.accentSoft(), 12));
+                ImageView folder = new ImageView(this);
+                folder.setImageResource(R.drawable.ic_folder);
+                folder.setImageTintList(ColorStateList.valueOf(ui.accent()));
+                iconBox.addView(folder, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+                head.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
+                LinearLayout texts = ui.column();
+                texts.setPadding(ui.dp(12), 0, ui.dp(6), 0);
+                TextView title = ui.bold(name, 14, ui.text());
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                texts.addView(title);
+                texts.addView(ui.text(formatSize(size), 12, ui.muted()));
+                head.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                ImageView dl = ui.iconButton(R.drawable.ic_download, 42, Ui.STYLE_SOFT);
+                dl.setOnClickListener(v -> download(name));
+                head.addView(dl);
+                ImageView del = ui.iconButton(R.drawable.ic_delete, 42, Ui.STYLE_SURFACE);
+                del.setImageTintList(ColorStateList.valueOf(ui.danger()));
+                del.setOnClickListener(v -> confirmDeleteFile(name));
+                LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42));
+                delLp.setMargins(ui.dp(6), 0, 0, 0);
+                head.addView(del, delLp);
+                box.addView(head);
                 filesBox.addView(box);
             } catch (Exception ignored) { }
         }
@@ -1315,7 +1595,7 @@ public class MainActivity extends Activity {
                     if (e.code == 401 && refreshSession()) client.delete("/api/files?name=" + encoded);
                     else throw e;
                 }
-                ui.post(() -> {
+                uiHandler.post(() -> {
                     Toast.makeText(MainActivity.this, "Файл удалён на ПК: " + name, Toast.LENGTH_SHORT).show();
                     refreshFiles();
                 });
@@ -1325,7 +1605,7 @@ public class MainActivity extends Activity {
 
     private void download(final String name) {
         setProgress(0, "Скачивание «" + name + "»: 0%");
-        io.execute(() -> {
+        fileIo.execute(() -> {
             boolean retried = false;
             while (true) {
                 Uri destination = null;
@@ -1354,7 +1634,7 @@ public class MainActivity extends Activity {
                         });
                     }
                     setProgress(-1, "Сохранено: Downloads/PCRemote/" + name);
-                    ui.post(() -> {
+                    uiHandler.post(() -> {
                         if (!destroyed) Toast.makeText(MainActivity.this, "Скачано в Downloads/PCRemote: " + name, Toast.LENGTH_LONG).show();
                     });
                     return;
@@ -1383,31 +1663,57 @@ public class MainActivity extends Activity {
     // -- PC tab: stats, clipboard, custom buttons, diagnostics ----------
 
     private void buildPcTab() {
-        contentBox.addView(label("Состояние компьютера", 15, cText()));
-        statsBox = new LinearLayout(this);
-        statsBox.setOrientation(LinearLayout.VERTICAL);
-        statsBox.setPadding(dp(14), dp(10), dp(14), dp(10));
-        statsBox.setBackground(rounded(cSurface(), 14, cBorder()));
-        statsBox.addView(text("Загрузка…", 13, cMuted()));
-        contentBox.addView(statsBox);
-        contentBox.addView(surfaceButton("🔄 Обновить статистику", new Runnable() { @Override public void run() { fetchStats(); } }));
+        LinearLayout statsCard = ui.card();
+        LinearLayout statsHead = ui.row();
+        LinearLayout iconBox = new LinearLayout(this);
+        iconBox.setGravity(Gravity.CENTER);
+        iconBox.setBackground(ui.rounded(ui.accentSoft(), 12));
+        ImageView pcIcon = new ImageView(this);
+        pcIcon.setImageResource(R.drawable.ic_computer);
+        pcIcon.setImageTintList(ColorStateList.valueOf(ui.accent()));
+        iconBox.addView(pcIcon, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+        statsHead.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
+        TextView statsTitle = ui.bold("Состояние компьютера", 15, ui.text());
+        statsTitle.setPadding(ui.dp(12), 0, 0, 0);
+        statsHead.addView(statsTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView refresh = ui.iconButton(R.drawable.ic_refresh, 42, Ui.STYLE_SOFT);
+        refresh.setOnClickListener(v -> fetchStats());
+        statsHead.addView(refresh);
+        statsCard.addView(statsHead);
+        statsBox = ui.column();
+        statsBox.setPadding(0, ui.dp(10), 0, 0);
+        statsBox.addView(ui.text("Загрузка…", 13, ui.muted()));
+        statsCard.addView(statsBox);
+        contentBox.addView(statsCard);
 
-        contentBox.addView(label("Буфер обмена", 15, cText()));
-        LinearLayout clipRow = row();
-        addWeighted(clipRow, surfaceButton("📥 Получить буфер ПК", new Runnable() { @Override public void run() { getPcClipboard(); } }), 1f);
-        addWeighted(clipRow, surfaceButton("📤 Отправить на ПК", new Runnable() { @Override public void run() { sendAndroidClipboard(); } }), 1f);
-        contentBox.addView(clipRow);
+        contentBox.addView(ui.section("Буфер обмена"));
+        LinearLayout clipCard = ui.card();
+        clipCard.addView(ui.text("Передача только по нажатию — с вашего согласия.", 12.5f, ui.muted()));
+        LinearLayout clipRow = ui.row();
+        TextView getClip = ui.secondary("Получить с ПК", R.drawable.ic_copy);
+        getClip.setOnClickListener(v -> getPcClipboard());
+        ui.addWeighted(clipRow, getClip, 1f);
+        TextView sendClip = ui.soft("Отправить на ПК", R.drawable.ic_send);
+        sendClip.setOnClickListener(v -> sendAndroidClipboard());
+        ui.addWeighted(clipRow, sendClip, 1f);
+        clipCard.addView(clipRow);
+        contentBox.addView(clipCard);
 
-        contentBox.addView(label("Мои кнопки", 15, cText()));
-        customBox = new LinearLayout(this);
-        customBox.setOrientation(LinearLayout.VERTICAL);
+        contentBox.addView(ui.section("Мои кнопки"));
+        customBox = ui.column();
         contentBox.addView(customBox);
         renderCustomButtons();
-        contentBox.addView(primaryButton("＋ Добавить кнопку", new Runnable() { @Override public void run() { addCustomButtonDialog(); } }));
-        contentBox.addView(text("Нажмите на кнопку, чтобы отправить сочетание на ПК. Долгое нажатие — удалить.", 12, cMuted()));
+        TextView addBtn = ui.soft("Добавить кнопку", R.drawable.ic_add);
+        addBtn.setOnClickListener(v -> addCustomButtonDialog());
+        contentBox.addView(addBtn);
+        TextView customHint = ui.caption("Нажатие — отправить сочетание на ПК. Долгое нажатие — удалить.");
+        customHint.setPadding(ui.dp(4), ui.dp(4), 0, 0);
+        contentBox.addView(customHint);
 
-        contentBox.addView(label("Диагностика", 15, cText()));
-        contentBox.addView(surfaceButton("🩺 Диагностика соединения", new Runnable() { @Override public void run() { showDiagnostics(); } }));
+        contentBox.addView(ui.section("Диагностика"));
+        TextView diagBtn = ui.secondary("Диагностика соединения", R.drawable.ic_shield);
+        diagBtn.setOnClickListener(v -> showDiagnostics());
+        contentBox.addView(diagBtn);
 
         fetchStats();
     }
@@ -1418,13 +1724,13 @@ public class MainActivity extends Activity {
             try {
                 JSONObject r = callGet("/api/stats");
                 final JSONObject s = r.getJSONObject("stats");
-                ui.post(() -> renderStats(s));
+                uiHandler.post(() -> renderStats(s));
             } catch (Exception e) {
                 final String msg = ApiClient.friendlyError(e);
-                ui.post(() -> {
+                uiHandler.post(() -> {
                     if (statsBox != null) {
                         statsBox.removeAllViews();
-                        statsBox.addView(text("Не удалось получить данные: " + msg, 13, cDanger()));
+                        statsBox.addView(ui.text("Не удалось получить данные: " + msg, 13, ui.danger()));
                     }
                 });
             }
@@ -1434,27 +1740,20 @@ public class MainActivity extends Activity {
     private void renderStats(JSONObject s) {
         if (statsBox == null) return;
         statsBox.removeAllViews();
-        TextView head = text(s.optString("hostname", profile == null ? "" : profile.name), 15, cText());
-        head.setTypeface(Typeface.DEFAULT_BOLD);
-        statsBox.addView(head);
         int cores = s.optInt("cpu_count", 0);
-        if (s.isNull("cpu_percent")) statsBox.addView(text("Процессор: —", 13, cText()));
-        else statsBox.addView(text("Процессор: " + s.optDouble("cpu_percent") + "%" + (cores > 0 ? " · " + cores + " ядер" : ""), 13, cText()));
-        if (!s.isNull("mem_total") && s.optLong("mem_total") > 0) {
-            statsBox.addView(text("Память: " + formatSize(s.optLong("mem_used")) + " из " + formatSize(s.optLong("mem_total")) + " (" + s.optDouble("mem_percent") + "%)", 13, cText()));
-        } else {
-            statsBox.addView(text("Память: нет данных", 13, cMuted()));
+        String cpu = s.isNull("cpu_percent") ? "—" : s.optDouble("cpu_percent") + "%";
+        String mem = s.isNull("mem_total") || s.optLong("mem_total") <= 0 ? "—"
+                : formatSize(s.optLong("mem_used")) + " / " + formatSize(s.optLong("mem_total"));
+        String disk = s.isNull("disk_total") || s.optLong("disk_total") <= 0 ? "—"
+                : formatSize(s.optLong("disk_free")) + " свободно";
+        String up = s.isNull("uptime") ? "—" : formatUptime(s.optLong("uptime"));
+        addMetricRow(statsBox, metric("Процессор", cpu + (cores > 0 ? " · " + cores + " ядер" : "")), metric("Память", mem));
+        addMetricRow(statsBox, metric("Диск", disk), metric("Время работы", up));
+        if (!s.isNull("battery_percent") || !s.isNull("cpu_temp")) {
+            String bat = s.isNull("battery_percent") ? "—" : (int) s.optDouble("battery_percent") + "%" + (s.optBoolean("battery_plugged", false) ? " · заряжается" : "");
+            String temp = s.isNull("cpu_temp") ? "датчик недоступен" : s.optDouble("cpu_temp") + " °C";
+            addMetricRow(statsBox, metric("Батарея", bat), metric("Температура", temp));
         }
-        if (!s.isNull("disk_total") && s.optLong("disk_total") > 0) {
-            long total = s.optLong("disk_total"), free = s.optLong("disk_free");
-            statsBox.addView(text("Диск: свободно " + formatSize(free) + " из " + formatSize(total), 13, cText()));
-        }
-        if (!s.isNull("uptime")) statsBox.addView(text("Включён: " + formatUptime(s.optLong("uptime")), 13, cText()));
-        if (!s.isNull("battery_percent")) {
-            statsBox.addView(text("Батарея: " + (int) s.optDouble("battery_percent") + "%" + (s.optBoolean("battery_plugged", false) ? " · заряжается" : ""), 13, cText()));
-        }
-        if (!s.isNull("cpu_temp")) statsBox.addView(text("Температура: " + s.optDouble("cpu_temp") + " °C", 13, cText()));
-        else statsBox.addView(text("Температура: датчик недоступен", 13, cMuted()));
     }
 
     private String formatSize(long value) {
@@ -1477,12 +1776,12 @@ public class MainActivity extends Activity {
             try {
                 JSONObject r = callGet("/api/clipboard");
                 final String value = r.optString("text", "");
-                ui.post(() -> {
+                uiHandler.post(() -> {
                     if (value.isEmpty()) { Toast.makeText(this, "Буфер обмена ПК пуст", Toast.LENGTH_SHORT).show(); return; }
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                     cm.setPrimaryClip(ClipData.newPlainText("PC clipboard", value));
-                    String preview = value.length() > 80 ? value.substring(0, 80) + "…" : value;
-                    new AlertDialog.Builder(this).setTitle("Буфер обмена ПК (скопировано на телефон)")
+                    String preview = value.length() > 200 ? value.substring(0, 200) + "…" : value;
+                    new AlertDialog.Builder(this).setTitle("Буфер обмена ПК скопирован на телефон")
                             .setMessage(preview).setPositiveButton("OK", null).show();
                 });
             } catch (Exception e) { showActionError(e); }
@@ -1518,25 +1817,24 @@ public class MainActivity extends Activity {
         JSONArray arr = loadCustomButtons();
         LinearLayout line = null;
         for (int i = 0; i < arr.length(); i++) {
-            if (i % 2 == 0) { line = row(); customBox.addView(line); }
+            if (i % 2 == 0) { line = ui.row(); customBox.addView(line); }
             final JSONObject item = arr.optJSONObject(i);
             if (item == null) continue;
             final String label = item.optString("label", "?");
             final String combo = item.optString("key", "");
-            TextView btn = surfaceButton(label, new Runnable() { @Override public void run() { key(combo); } });
-            btn.setOnLongClickListener(new View.OnLongClickListener() {
-                @Override public boolean onLongClick(View v) {
-                    new AlertDialog.Builder(MainActivity.this).setTitle("Удалить кнопку?").setMessage(label)
-                            .setNegativeButton("Отмена", null)
-                            .setPositiveButton("Удалить", (d, w) -> removeCustomButton(label)).show();
-                    return true;
-                }
+            TextView btn = ui.secondary(label, 0);
+            btn.setOnClickListener(v -> key(combo));
+            btn.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(MainActivity.this).setTitle("Удалить кнопку?").setMessage(label)
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Удалить", (d, w) -> removeCustomButton(label)).show();
+                return true;
             });
-            addWeighted(line, btn, 1f);
+            ui.addWeighted(line, btn, 1f);
         }
         if (line != null && arr.length() % 2 == 1) {
             View spacer = new View(this);
-            addWeighted(line, spacer, 1f);
+            ui.addWeighted(line, spacer, 1f);
         }
     }
 
@@ -1556,12 +1854,12 @@ public class MainActivity extends Activity {
     private void addCustomButtonDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
-        final EditText labelInput = edit("Название (например, Сохранить)", "", InputType.TYPE_CLASS_TEXT);
-        final EditText comboInput = edit("Сочетание: ctrl+s, alt+tab, f5", "", InputType.TYPE_CLASS_TEXT);
+        box.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0);
+        final EditText labelInput = ui.edit("Название (например, Сохранить)", "", InputType.TYPE_CLASS_TEXT);
+        final EditText comboInput = ui.edit("Сочетание: ctrl+s, alt+tab, f5", "", InputType.TYPE_CLASS_TEXT);
         box.addView(labelInput);
         box.addView(comboInput);
-        box.addView(text("Разрешены: ctrl/alt/shift/win + буква, цифра или клавиша (enter, esc, tab, f1–f12 и др.).", 12, cMuted()));
+        box.addView(ui.caption("Разрешены: ctrl/alt/shift/win + буква, цифра или клавиша (enter, esc, tab, f1–f12 и др.)."));
         new AlertDialog.Builder(this).setTitle("Новая кнопка").setView(box)
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Добавить", (d, w) -> {
@@ -1583,53 +1881,77 @@ public class MainActivity extends Activity {
     // Screen: diagnostics
     // ------------------------------------------------------------------
 
+    private LinearLayout infoRow(String label, String value) {
+        LinearLayout row = ui.row();
+        row.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        TextView cap = ui.text(label, 13, ui.muted());
+        row.addView(cap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView val = ui.bold(value, 13, ui.text());
+        val.setGravity(Gravity.END);
+        row.addView(val);
+        return row;
+    }
+
     private void showDiagnostics() {
         screen = SCREEN_DIAG;
         LinearLayout root = screenRoot();
-        LinearLayout header = row();
-        TextView back = button("◀ Назад", cSurface2(), cText(), new Runnable() {
+        root.addView(topBar("Диагностика", "Соединение и сервер", new Runnable() {
             @Override public void run() { showControl(); }
-        });
-        addWeighted(header, back, 1f);
-        root.addView(header);
-        TextView title = text("Диагностика соединения", 22, cText());
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, dp(6), 0, dp(8));
-        root.addView(title);
+        }, null));
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout body = addScroll(root, 1);
+        LinearLayout statusCard = ui.card();
+        LinearLayout statusHead = ui.row();
+        LinearLayout iconBox = new LinearLayout(this);
+        iconBox.setGravity(Gravity.CENTER);
+        iconBox.setBackground(ui.rounded(connected ? ui.successSoft() : ui.dangerSoft(), 14));
+        ImageView shield = new ImageView(this);
+        shield.setImageResource(R.drawable.ic_shield);
+        shield.setImageTintList(ColorStateList.valueOf(connected ? ui.success() : ui.danger()));
+        iconBox.addView(shield, new LinearLayout.LayoutParams(ui.dp(26), ui.dp(26)));
+        statusHead.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
+        LinearLayout st = ui.column();
+        st.setPadding(ui.dp(12), 0, 0, 0);
+        st.addView(ui.bold(connected ? "Соединение активно" : "Нет связи", 17, ui.text()));
+        st.addView(ui.text(lastLatency >= 0 ? "Задержка " + lastLatency + " мс" : "Проверьте соединение", 12.5f, ui.muted()));
+        statusHead.addView(st, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusCard.addView(statusHead);
+        body.addView(statusCard);
 
-        diagBody = text("", 14, cText());
-        diagBody.setLineSpacing(dp(4), 1f);
-        body.addView(diagBody);
+        LinearLayout infoCard = ui.card();
+        diagBody = ui.text("", 13, ui.text());
+        diagBody.setLineSpacing(ui.dp(3), 1f);
+        infoCard.addView(diagBody);
+        body.addView(infoCard);
         updateDiagText();
 
-        body.addView(primaryButton("🔍 Проверить соединение", new Runnable() { @Override public void run() { runDiagCheck(); } }));
-        body.addView(surfaceButton("Сбросить сертификат и автовход", new Runnable() {
-            @Override public void run() {
-                new AlertDialog.Builder(MainActivity.this).setTitle("Сбросить данные подключения?")
-                        .setMessage("Потребуется заново ввести PIN и подтвердить код сертификата.")
-                        .setNegativeButton("Отмена", null)
-                        .setPositiveButton("Сбросить", (d, w) -> {
-                            if (profile != null) {
-                                profile.fingerprint = "";
-                                profile.deviceToken = "";
-                                saveProfile(profile);
-                            }
-                            Profile target = profile != null ? profile : new Profile();
-                            if (target.id == null || target.id.isEmpty()) target.id = Profile.newId();
-                            if (target.deviceId == null || target.deviceId.isEmpty()) target.deviceId = Profile.newId();
-                            showConnect(target, false);
-                        }).show();
-            }
-        }));
-        body.addView(surfaceButton(dark ? "☀ Светлая тема" : "🌙 Тёмная тема", new Runnable() {
-            @Override public void run() { applyThemePreference(!dark); }
-        }));
+        TextView check = ui.primary("Проверить соединение", R.drawable.ic_refresh);
+        check.setOnClickListener(v -> runDiagCheck());
+        body.addView(check);
+
+        TextView reset = ui.secondary("Сбросить сертификат и автовход", R.drawable.ic_shield);
+        reset.setOnClickListener(v -> {
+            new AlertDialog.Builder(MainActivity.this).setTitle("Сбросить данные подключения?")
+                    .setMessage("Потребуется заново ввести PIN и подтвердить код сертификата.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Сбросить", (d, w) -> {
+                        if (profile != null) {
+                            profile.fingerprint = "";
+                            profile.deviceToken = "";
+                            saveProfile(profile);
+                        }
+                        Profile target = profile != null ? profile : new Profile();
+                        if (target.id == null || target.id.isEmpty()) target.id = Profile.newId();
+                        if (target.deviceId == null || target.deviceId.isEmpty()) target.deviceId = Profile.newId();
+                        showConnect(target, false);
+                    }).show();
+        });
+        body.addView(reset);
+
+        final boolean darkNow = dark;
+        TextView theme = ui.secondary(darkNow ? "Светлая тема" : "Тёмная тема", darkNow ? R.drawable.ic_sun : R.drawable.ic_moon);
+        theme.setOnClickListener(v -> applyThemePreference(!darkNow));
+        body.addView(theme);
         setScreen(root);
     }
 
@@ -1638,21 +1960,20 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append("Компьютер: ").append(profile == null ? "—" : profile.name).append("\n");
         if (profile != null && profile.hasRelay()) {
-            sb.append("Подключение: через встроенный релей ").append(profile.relayHost).append(":").append(profile.relayPort).append(" (комната ").append(profile.relayRoom).append(")\n");
+            sb.append("Подключение: через встроенный релей\n");
+            sb.append("Релей: ").append(profile.relayHost).append(":").append(profile.relayPort).append(" · комната ").append(profile.relayRoom).append("\n");
             sb.append("Локальный прокси: ").append(activeBaseUrl).append("\n");
         } else {
             sb.append("Адрес: ").append(profile == null ? "—" : profile.url).append("\n");
         }
         boolean https = activeBaseUrl.startsWith("https://") || (profile != null && profile.url.startsWith("https://"));
         sb.append("Шифрование: ").append(https ? "HTTPS (TLS, сертификат закреплён)" : "HTTP — без шифрования").append("\n");
-        if (https) sb.append("Код сертификата: ").append(profile.fingerprint == null || profile.fingerprint.isEmpty() ? "не подтверждён" : ApiClient.shortCode(profile.fingerprint)).append("\n");
-        sb.append("Состояние: ").append(connected ? "подключено" : "нет связи").append("\n");
-        sb.append("Задержка: ").append(lastLatency >= 0 ? lastLatency + " мс" : "—").append("\n");
+        if (https) sb.append("Код сертификата: ").append(profile == null || profile.fingerprint == null || profile.fingerprint.isEmpty() ? "не подтверждён" : ApiClient.shortCode(profile.fingerprint)).append("\n");
         sb.append("Версия сервера: ").append(serverVersion.isEmpty() ? "—" : serverVersion).append("\n");
         sb.append("Имя сервера: ").append(serverHostname.isEmpty() ? "—" : serverHostname).append("\n");
         sb.append("TLS на сервере: ").append(serverTls ? "да" : (serverVersion.isEmpty() ? "—" : "нет")).append("\n");
         sb.append("Автовход (токен устройства): ").append(profile != null && profile.deviceToken != null && !profile.deviceToken.isEmpty() ? "сохранён" : "нет").append("\n");
-        sb.append("Последняя ошибка: ").append(lastError.isEmpty() ? "нет" : lastError).append("\n");
+        sb.append("Последняя ошибка: ").append(lastError.isEmpty() ? "нет" : lastError);
         diagBody.setText(sb.toString());
     }
 
@@ -1669,11 +1990,11 @@ public class MainActivity extends Activity {
                 serverHostname = h.optString("hostname", "");
                 serverTls = h.optBoolean("tls", false);
                 connected = true;
-                ui.post(this::updateDiagText);
+                uiHandler.post(() -> { updateDiagText(); showDiagnostics(); });
             } catch (Exception e) {
                 lastError = ApiClient.friendlyError(e);
                 connected = false;
-                ui.post(this::updateDiagText);
+                uiHandler.post(() -> { updateDiagText(); showDiagnostics(); });
             }
         });
     }
@@ -1690,7 +2011,7 @@ public class MainActivity extends Activity {
         statusKnown = true;
         if (statusView != null) {
             statusView.setText((ok ? "● " : "○ ") + message);
-            statusView.setTextColor(ok ? cSuccess() : cDanger());
+            statusView.setTextColor(ok ? ui.success() : ui.danger());
         }
     }
 
@@ -1704,7 +2025,7 @@ public class MainActivity extends Activity {
     }
 
     private void scheduleMonitor(final int gen, long delayMs) {
-        ui.postDelayed(new Runnable() {
+        uiHandler.postDelayed(new Runnable() {
             @Override public void run() {
                 if (destroyed || gen != monitorGen || client == null) return;
                 io.execute(() -> {
@@ -1719,7 +2040,7 @@ public class MainActivity extends Activity {
                     final boolean fok = ok;
                     final String errMsg = err;
                     final JSONObject health = h;
-                    ui.post(() -> {
+                    uiHandler.post(() -> {
                         if (gen != monitorGen) return;
                         if (fok) {
                             lastLatency = ms;
@@ -1740,6 +2061,28 @@ public class MainActivity extends Activity {
                 });
             }
         }, delayMs);
+    }
+
+    // ------------------------------------------------------------------
+    // Relay tunnel helpers
+    // ------------------------------------------------------------------
+
+    private void stopRelay() {
+        if (relayProxy != null) {
+            relayProxy.stop();
+            relayProxy = null;
+        }
+    }
+
+    private String baseUrlFor(Profile p) throws Exception {
+        if (p.hasRelay()) {
+            stopRelay();
+            relayProxy = new RelayProxy(p.relayHost, p.relayPort, p.relayRoom, p.relaySecret);
+            int localPort = relayProxy.start();
+            return "https://127.0.0.1:" + localPort;
+        }
+        stopRelay();
+        return p.url;
     }
 
     // ------------------------------------------------------------------
@@ -1772,9 +2115,9 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                ui.post(() -> Toast.makeText(MainActivity.this, "Пакет Wake-on-LAN отправлен", Toast.LENGTH_SHORT).show());
+                uiHandler.post(() -> Toast.makeText(MainActivity.this, "Пакет Wake-on-LAN отправлен", Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
-                ui.post(() -> Toast.makeText(MainActivity.this, ApiClient.friendlyError(e), Toast.LENGTH_LONG).show());
+                uiHandler.post(() -> Toast.makeText(MainActivity.this, ApiClient.friendlyError(e), Toast.LENGTH_LONG).show());
             }
         });
     }
