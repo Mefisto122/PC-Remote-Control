@@ -3,6 +3,7 @@ name: Build APK and Windows EXE
 on:
   push:
     branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
   release:
     types: [published]
