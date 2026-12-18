@@ -46,6 +46,11 @@ docs/               инструкции, архитектура, безопас
 release/            готовые APK, EXE и архив для Windows
 ```
 
+## Скачать готовые сборки
+
+GitHub Release v3.0.0: https://github.com/Mefisto122/PC-Remote-Control/releases/tag/v3.0.0
+(файлы `PCRemoteControl.apk` и `PC-Remote-Control-Windows.zip`). Они же лежат локально в папке `release/`.
+
 ## Быстрый старт
 
 1. Установите `release/PC-Remote-Control-Windows.zip` на ПК (распаковать, запустить `INSTALL.bat` при использовании Python-версии или сразу `START.bat` для EXE).
