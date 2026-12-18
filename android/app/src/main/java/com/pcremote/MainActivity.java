@@ -1,6 +1,10 @@
 package com.pcremote;
 
 import android.Manifest;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Notification;
@@ -30,6 +34,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.speech.tts.TextToSpeech;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.GestureDetector;
@@ -38,7 +43,9 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -74,6 +81,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class MainActivity extends Activity {
     private static final int PICK_FILE = 41;
+    private static final int REQUEST_MIC = 42;
     private static final int SCREEN_DEVICES = 0;
     private static final int SCREEN_CONNECT = 1;
     private static final int SCREEN_CONTROL = 2;
@@ -82,10 +90,11 @@ public class MainActivity extends Activity {
     private static final int SCREEN_SETTINGS = 5;
     private static final String CHANNEL_ID = "pcremote_status";
 
-    private static final String[] TAB_TITLES = {"Мышь", "Клавиатура", "Медиа", "Питание", "Файлы", "ПК", "Экран"};
+    private static final String[] TAB_TITLES = {"Мышь", "Клавиатура", "Медиа", "Питание", "Файлы", "ПК", "Экран", "Голос"};
     private static final int[] TAB_ICONS = {
             R.drawable.ic_mouse, R.drawable.ic_keyboard, R.drawable.ic_play,
-            R.drawable.ic_power, R.drawable.ic_folder, R.drawable.ic_computer, R.drawable.ic_screen
+            R.drawable.ic_power, R.drawable.ic_folder, R.drawable.ic_computer, R.drawable.ic_screen,
+            R.drawable.ic_mic
     };
     private static final String DEFAULT_CUSTOM = "[{\"label\":\"Alt+Tab\",\"key\":\"alt+tab\"},{\"label\":\"Win+D\",\"key\":\"win+d\"},"
             + "{\"label\":\"Win+E\",\"key\":\"win+e\"},{\"label\":\"Ctrl+Shift+Esc\",\"key\":\"ctrl+shift+esc\"},"
@@ -137,6 +146,48 @@ public class MainActivity extends Activity {
     private TextView screenInfo;
     private int screenGen = 0;
 
+    // Action feedback, live PC status and unlock state
+    private TextView actionStatusView;
+    private LinearLayout bannerBox;
+    private TextView pcStateBox;
+    private final List<String> recentLog = new ArrayList<>();
+    private JSONObject serverStatus;
+    private boolean serverBoot = false;
+    private boolean serverLocked = false;
+    private String serverForeground = "";
+    private String serverActivityText = "";
+    private volatile boolean speakNextResult = false;
+
+    // Power / Windows sign-in controls (PC tab)
+    private Switch screensaverSwitch;
+    private Switch keepAwakeSwitch;
+    private Switch autologonSwitch;
+    private TextView passwordStatusView;
+    private TextView agentStatusView;
+
+    // Voice control
+    private VoiceController voice;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private boolean voiceListening = false;
+    private boolean voiceStarting = false;
+    private ImageView voiceMic;
+    private View voiceRing;
+    private String pendingSpeech = "";
+    private TextView voiceStateView;
+    private TextView voicePhraseView;
+    private TextView voiceResultView;
+    private ObjectAnimator voicePulse;
+    private Switch voiceContinuousSwitch;
+    private Switch voiceSpeakSwitch;
+    private boolean autoRestartVoice = false;
+    private boolean updatingSwitches = false;
+    private final Runnable voiceRestart = new Runnable() {
+        @Override public void run() {
+            if (screen == SCREEN_CONTROL && currentTab == 7 && voice != null && !destroyed) startVoice();
+        }
+    };
+
     private final StringBuilder typeBuffer = new StringBuilder();
     private final Runnable flushRunnable = new Runnable() {
         @Override public void run() { flushTyped(); }
@@ -187,6 +238,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         flushTyped();
         stopScreenStream();
+        stopVoice();
         super.onPause();
     }
 
@@ -199,6 +251,12 @@ public class MainActivity extends Activity {
         destroyed = true;
         stopMonitor();
         stopRelay();
+        stopVoice();
+        if (voice != null) voice.destroy();
+        if (tts != null) {
+            try { tts.stop(); tts.shutdown(); } catch (Exception ignored) { }
+            tts = null;
+        }
         io.shutdownNow();
         fileIo.shutdownNow();
         moveIo.shutdownNow();
@@ -255,8 +313,15 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 23) {
             View decor = window.getDecorView();
             int flags = decor.getSystemUiVisibility();
-            if (dark) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (dark) {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            } else {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (dark) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                else flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
             decor.setSystemUiVisibility(flags);
         }
     }
@@ -308,7 +373,10 @@ public class MainActivity extends Activity {
         return bar;
     }
 
-    private void setScreen(View root) { setContentView(root); }
+    private void setScreen(View root) {
+        setContentView(root);
+        ui.animateIn(root);
+    }
 
     private LinearLayout addScroll(LinearLayout root, int weight) {
         ScrollView scroll = new ScrollView(this);
@@ -370,21 +438,40 @@ public class MainActivity extends Activity {
         LinearLayout root = screenRoot();
 
         // Hero header
-        LinearLayout hero = ui.row();
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(16));
+        hero.setBackground(ui.gradient(ui.accent(), ui.accent2(), 22));
+        hero.setElevation(ui.dp(3));
+        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        heroLp.setMargins(0, ui.dp(4), 0, ui.dp(8));
+        hero.setLayoutParams(heroLp);
+        LinearLayout heroRow = ui.row();
         LinearLayout logo = new LinearLayout(this);
         logo.setGravity(Gravity.CENTER);
-        logo.setBackground(ui.gradient(ui.accent(), ui.accent2(), 16));
-        logo.setElevation(ui.dp(2));
+        logo.setBackground(ui.rounded(Color.argb(46, 255, 255, 255), 15));
         ImageView logoIcon = new ImageView(this);
         logoIcon.setImageResource(R.drawable.ic_launcher_foreground);
-        logo.addView(logoIcon, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(ui.dp(52), ui.dp(52));
-        hero.addView(logo, logoLp);
+        logoIcon.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        logo.addView(logoIcon, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        heroRow.addView(logo, new LinearLayout.LayoutParams(ui.dp(54), ui.dp(54)));
         LinearLayout heroText = ui.column();
         heroText.setPadding(ui.dp(14), 0, 0, 0);
-        heroText.addView(ui.title("PC Remote Control"));
-        heroText.addView(ui.caption("Единая система управления компьютером"));
-        hero.addView(heroText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView heroTitle = ui.bold("PC Remote Control", 21, Color.WHITE);
+        heroText.addView(heroTitle);
+        TextView heroSub = ui.text("Управление компьютером с телефона", 13, Color.argb(210, 255, 255, 255));
+        heroSub.setPadding(0, ui.dp(2), 0, 0);
+        heroText.addView(heroSub);
+        heroRow.addView(heroText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        hero.addView(heroRow);
+        LinearLayout heroBadges = ui.row();
+        heroBadges.setPadding(0, ui.dp(12), 0, 0);
+        heroBadges.addView(ui.badge("HTTPS · свой сервер", Color.WHITE, Color.argb(42, 255, 255, 255)));
+        View gap = new View(this);
+        gap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
+        heroBadges.addView(gap);
+        heroBadges.addView(ui.badge("Голос · разблокировка · экран", Color.WHITE, Color.argb(42, 255, 255, 255)));
+        hero.addView(heroBadges);
         root.addView(hero);
 
         LinearLayout list = addScroll(root, 1);
@@ -838,36 +925,141 @@ public class MainActivity extends Activity {
     }
 
     private void showActionError(Exception e) {
+        reportError("Команда", e);
+    }
+
+    private static String actionLabel(String action) {
+        String value = action == null ? "" : action.toLowerCase(Locale.ROOT);
+        switch (value) {
+            case "click": return "Клик";
+            case "doubleclick": return "Двойной клик";
+            case "rightclick": return "Правый клик";
+            case "middleclick": return "Средняя кнопка";
+            case "mousedown": return "Зажать кнопку мыши";
+            case "mouseup": return "Отпустить кнопку мыши";
+            case "scrollup": return "Прокрутка вверх";
+            case "scrolldown": return "Прокрутка вниз";
+            case "lock": return "Заблокировать ПК";
+            case "unlock": return "Разблокировать ПК";
+            case "sleep": return "Спящий режим";
+            case "hibernate": return "Гибернация";
+            case "shutdown": return "Выключить ПК";
+            case "restart": return "Перезагрузка";
+            case "cancel_shutdown": return "Отменить выключение";
+            case "volumeup": return "Громче";
+            case "volumedown": return "Тише";
+            case "volumemute": return "Без звука";
+            case "playpause": return "Пауза / пуск";
+            case "nexttrack": return "Следующий трек";
+            case "prevtrack": return "Предыдущий трек";
+            case "stop": return "Стоп";
+            case "screensaver_off": return "Выключить скринсейвер";
+            case "screensaver_on": return "Включить скринсейвер";
+            case "keep_awake_on": return "Не давать ПК засыпать";
+            case "keep_awake_off": return "Разрешить сон ПК";
+            default: return "Действие: " + value;
+        }
+    }
+
+    private static String nowTime() {
+        return new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date());
+    }
+
+    private void addLog(boolean ok, String text) {
+        synchronized (recentLog) {
+            recentLog.add(0, nowTime() + "  " + (ok ? "✓ " : "✗ ") + text);
+            while (recentLog.size() > 40) recentLog.remove(recentLog.size() - 1);
+        }
+    }
+
+    private void reportOk(final String label, final String detail) {
+        lastError = "";
+        String text = label == null ? "Готово" : label;
+        if (detail != null && !detail.isEmpty() && !detail.equalsIgnoreCase(text)) text = text + " · " + detail;
+        final String line = text;
+        addLog(true, line);
+        uiHandler.post(() -> {
+            if (destroyed) return;
+            updateActionStatus(true, line);
+        });
+        if (speakNextResult) {
+            speakNextResult = false;
+            speakReply(line);
+        }
+    }
+
+    private void reportError(final String label, final Exception e) {
         final String msg = ApiClient.friendlyError(e);
         lastError = msg;
+        final String line = (label == null ? "Команда" : label) + ": " + msg;
+        addLog(false, line);
         uiHandler.post(() -> {
-            if (!destroyed) Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+            if (destroyed) return;
+            updateActionStatus(false, line);
+            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
         });
+        if (speakNextResult) {
+            speakNextResult = false;
+            speakReply("Ошибка. " + msg);
+        }
+    }
+
+    private void updateActionStatus(boolean ok, String text) {
+        if (actionStatusView != null) {
+            actionStatusView.setText((ok ? "✓ " : "✗ ") + text);
+            actionStatusView.setTextColor(ok ? ui.success() : ui.danger());
+            actionStatusView.animate().cancel();
+            actionStatusView.setAlpha(0.35f);
+            actionStatusView.animate().alpha(1f).setDuration(220).start();
+        }
+        if (voiceResultView != null) {
+            voiceResultView.setText((ok ? "✓ " : "✗ ") + text);
+            voiceResultView.setTextColor(ok ? ui.success() : ui.danger());
+        }
     }
 
     private void send(final String path, final JSONObject body) {
+        send(path, body, "Команда");
+    }
+
+    private void send(final String path, final JSONObject body, final String label) {
         io.execute(() -> {
             try {
-                callPost(path, body == null ? new JSONObject() : body);
+                JSONObject result = callPost(path, body == null ? new JSONObject() : body);
+                reportOk(label, result == null ? "" : result.optString("detail", ""));
             } catch (Exception e) {
-                showActionError(e);
+                reportError(label, e);
             }
         });
     }
 
     private void action(String value) {
-        try { send("/api/action", new JSONObject().put("action", value)); }
-        catch (Exception e) { showActionError(e); }
+        try { send("/api/action", new JSONObject().put("action", value), actionLabel(value)); }
+        catch (Exception e) { reportError(actionLabel(value), e); }
     }
 
     private void key(String value) {
-        try { send("/api/key", new JSONObject().put("key", value)); }
-        catch (Exception e) { showActionError(e); }
+        try { send("/api/key", new JSONObject().put("key", value), "Клавиша " + value); }
+        catch (Exception e) { reportError("Клавиша " + value, e); }
     }
 
     private void type(String value) {
-        try { send("/api/type", new JSONObject().put("text", value)); }
-        catch (Exception e) { showActionError(e); }
+        try { send("/api/type", new JSONObject().put("text", value), "Ввод текста"); }
+        catch (Exception e) { reportError("Ввод текста", e); }
+    }
+
+    private void showLogDialog() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Действия с телефона:\n");
+        synchronized (recentLog) {
+            if (recentLog.isEmpty()) sb.append("  пока пусто\n");
+            for (int i = 0; i < Math.min(recentLog.size(), 25); i++) sb.append("  ").append(recentLog.get(i)).append("\n");
+        }
+        if (!serverActivityText.isEmpty()) {
+            sb.append("\nПоследнее на ПК (по данным сервера):\n").append(serverActivityText);
+        }
+        new AlertDialog.Builder(this).setTitle("Журнал действий").setMessage(sb.toString())
+                .setPositiveButton("OK", null).show();
     }
 
     // Mouse movement uses its own thread and coalesces deltas so the cursor
@@ -934,6 +1126,22 @@ public class MainActivity extends Activity {
                     @Override public void run() { showControlMenu(); }
                 }));
 
+        actionStatusView = ui.text("Готово к работе — нажмите команду", 12.5f, ui.muted());
+        actionStatusView.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        actionStatusView.setBackground(ui.rounded(ui.surface2(), 12));
+        actionStatusView.setSingleLine(true);
+        actionStatusView.setEllipsize(TextUtils.TruncateAt.END);
+        actionStatusView.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_history, 0, 0, 0);
+        actionStatusView.setCompoundDrawablePadding(ui.dp(8));
+        actionStatusView.setCompoundDrawableTintList(ColorStateList.valueOf(ui.muted()));
+        actionStatusView.setOnClickListener(v -> showLogDialog());
+        LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stripLp.setMargins(0, ui.dp(8), 0, 0);
+        root.addView(actionStatusView, stripLp);
+
+        bannerBox = ui.column();
+        root.addView(bannerBox);
+
         HorizontalScrollView tabScroll = new HorizontalScrollView(this);
         tabScroll.setHorizontalScrollBarEnabled(false);
         tabScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -955,19 +1163,21 @@ public class MainActivity extends Activity {
         statusKnown = false;
         renderTabs();
         renderTab();
+        updateBanner();
         setConnection(connected, connected ? "Подключено" : "Проверка связи…");
         startMonitor();
     }
 
     private void showControlMenu() {
-        String[] items = {"Диагностика соединения", "Проверить связь", dark ? "Светлая тема" : "Тёмная тема", "Настройки", "Сменить компьютер", "Отключиться"};
+        String[] items = {"Журнал действий", "Диагностика соединения", "Проверить связь", dark ? "Светлая тема" : "Тёмная тема", "Настройки", "Сменить компьютер", "Отключиться"};
         new AlertDialog.Builder(this).setTitle("Меню").setItems(items, (d, which) -> {
-            if (which == 0) showDiagnostics();
-            else if (which == 1) checkConnectionNow();
-            else if (which == 2) applyThemePreference(!dark);
-            else if (which == 3) showSettings();
-            else if (which == 4) { stopMonitor(); flushTyped(); showDevices(); }
-            else if (which == 5) disconnect();
+            if (which == 0) showLogDialog();
+            else if (which == 1) showDiagnostics();
+            else if (which == 2) checkConnectionNow();
+            else if (which == 3) applyThemePreference(!dark);
+            else if (which == 4) showSettings();
+            else if (which == 5) { stopMonitor(); flushTyped(); showDevices(); }
+            else if (which == 6) disconnect();
         }).show();
     }
 
@@ -981,8 +1191,10 @@ public class MainActivity extends Activity {
                 serverVersion = h.optString("version", "");
                 serverHostname = h.optString("hostname", "");
                 serverTls = h.optBoolean("tls", false);
+                serverBoot = h.optBoolean("boot", serverBoot);
                 uiHandler.post(() -> {
-                    setConnection(true, "Онлайн · " + ms + " мс");
+                    setConnection(true, "Онлайн · " + ms + " мс" + statusSuffix());
+                    updateBanner();
                     Toast.makeText(this, "Связь есть · " + ms + " мс", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
@@ -1044,6 +1256,21 @@ public class MainActivity extends Activity {
     private void renderTab() {
         if (contentBox == null) return;
         stopScreenStream();
+        stopVoice();
+        stopVoicePulse();
+        voiceMic = null;
+        voiceRing = null;
+        voiceStateView = null;
+        voicePhraseView = null;
+        voiceResultView = null;
+        voiceContinuousSwitch = null;
+        voiceSpeakSwitch = null;
+        pcStateBox = null;
+        screensaverSwitch = null;
+        keepAwakeSwitch = null;
+        autologonSwitch = null;
+        passwordStatusView = null;
+        agentStatusView = null;
         contentBox.removeAllViews();
         progressBar = null;
         progressText = null;
@@ -1057,8 +1284,10 @@ public class MainActivity extends Activity {
             case 3: buildPowerTab(); break;
             case 4: buildFilesTab(); break;
             case 5: buildPcTab(); break;
-            default: buildScreenTab(); break;
+            case 6: buildScreenTab(); break;
+            default: buildVoiceTab(); break;
         }
+        ui.animateIn(contentBox);
     }
 
     // -- Screen tab -----------------------------------------------------
@@ -1125,7 +1354,8 @@ public class MainActivity extends Activity {
         float nx = (tx - left) / dw, ny = (ty - top) / dh;
         if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) return;
         try {
-            send("/api/click_at", new JSONObject().put("x", nx).put("y", ny).put("button", button).put("count", count));
+            String label = "right".equals(button) ? "Правый клик по экрану" : count >= 2 ? "Двойной клик по экрану" : "Клик по экрану";
+            send("/api/click_at", new JSONObject().put("x", nx).put("y", ny).put("button", button).put("count", count), label);
         } catch (Exception e) { showActionError(e); }
     }
 
@@ -1161,6 +1391,355 @@ public class MainActivity extends Activity {
         hint.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), 0);
         contentBox.addView(hint);
         startScreenStream();
+    }
+
+    // -- Voice tab ------------------------------------------------------
+
+    private void stopVoice() {
+        uiHandler.removeCallbacks(voiceRestart);
+        autoRestartVoice = false;
+        if (voice != null) voice.stop();
+        voiceListening = false;
+        stopVoicePulse();
+        if (voiceStateView != null) {
+            voiceStateView.setText("Нажмите на микрофон и скажите команду");
+            voiceStateView.setTextColor(ui.muted());
+        }
+        if (voiceMic != null) voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 60));
+    }
+
+    private void stopVoicePulse() {
+        if (voicePulse != null) {
+            voicePulse.cancel();
+            voicePulse = null;
+        }
+        if (voiceRing != null) {
+            voiceRing.setScaleX(1f);
+            voiceRing.setScaleY(1f);
+            voiceRing.setAlpha(0.45f);
+        }
+    }
+
+    private void startVoicePulse() {
+        stopVoicePulse();
+        if (voiceRing == null) return;
+        android.animation.PropertyValuesHolder sx = android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.35f);
+        android.animation.PropertyValuesHolder sy = android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.35f);
+        android.animation.PropertyValuesHolder al = android.animation.PropertyValuesHolder.ofFloat("alpha", 0.65f, 0.12f);
+        voicePulse = ObjectAnimator.ofPropertyValuesHolder(voiceRing, sx, sy, al);
+        voicePulse.setDuration(900);
+        voicePulse.setRepeatMode(ValueAnimator.REVERSE);
+        voicePulse.setRepeatCount(ValueAnimator.INFINITE);
+        voicePulse.start();
+    }
+
+    private void startVoice() {
+        if (screen != SCREEN_CONTROL || currentTab != 7 || client == null || destroyed) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            voiceStarting = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
+            return;
+        }
+        if (voice == null) {
+            voice = new VoiceController(this, new VoiceController.Listener() {
+                @Override public void onListening(boolean listening) {
+                    voiceListening = listening;
+                    if (voiceStateView != null) {
+                        voiceStateView.setText(listening ? "Слушаю…" : "Обработка…");
+                        voiceStateView.setTextColor(listening ? ui.accent() : ui.muted());
+                    }
+                    if (listening) startVoicePulse(); else stopVoicePulse();
+                    if (voiceMic != null) {
+                        voiceMic.setBackground(ui.gradientRipple(listening ? ui.danger() : ui.accent(), listening ? ui.danger() : ui.accent2(), 60));
+                    }
+                }
+
+                @Override public void onPartial(String text) {
+                    if (voicePhraseView != null && text != null && !text.isEmpty()) voicePhraseView.setText("«" + text + "…»");
+                }
+
+                @Override public void onResult(String text, List<String> alternatives) {
+                    if (text == null || text.trim().isEmpty()) {
+                        if (voiceStateView != null) {
+                            voiceStateView.setText("Не расслышала. Повторите.");
+                            voiceStateView.setTextColor(ui.warning());
+                        }
+                        scheduleVoiceRestart();
+                        return;
+                    }
+                    if (voicePhraseView != null) voicePhraseView.setText("«" + text + "»");
+                    if (voiceStateView != null) {
+                        voiceStateView.setText("Команда распознана");
+                        voiceStateView.setTextColor(ui.muted());
+                    }
+                    handleVoiceCommand(text, true);
+                    scheduleVoiceRestart();
+                }
+
+                @Override public void onError(String message, boolean recoverable) {
+                    if (voiceStateView != null) {
+                        voiceStateView.setText(message == null || message.isEmpty() ? "Слушаю…" : message);
+                        voiceStateView.setTextColor(recoverable ? ui.warning() : ui.danger());
+                    }
+                    if (recoverable) scheduleVoiceRestart();
+                }
+            });
+        }
+        voice.start();
+    }
+
+    private void scheduleVoiceRestart() {
+        uiHandler.removeCallbacks(voiceRestart);
+        if (autoRestartVoice && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+            uiHandler.postDelayed(voiceRestart, 700);
+        }
+    }
+
+    private void toggleVoice() {
+        if (voiceListening) {
+            autoRestartVoice = false;
+            stopVoice();
+        } else {
+            startVoice();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_MIC) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            voiceStarting = false;
+            if (granted) startVoice();
+            else Toast.makeText(this, "Без разрешения на микрофон голосовое управление недоступно", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void speakReply(String text) {
+        if (text == null || text.isEmpty()) return;
+        if (!prefs.getBoolean("voice_speak", true)) return;
+        if (tts == null) {
+            pendingSpeech = text;
+            tts = new TextToSpeech(this, status -> {
+                ttsReady = status == TextToSpeech.SUCCESS;
+                if (ttsReady) {
+                    try {
+                        tts.setLanguage(new Locale("ru", "RU"));
+                        tts.setSpeechRate(1.05f);
+                    } catch (Exception ignored) { }
+                    if (!pendingSpeech.isEmpty()) {
+                        String toSay = pendingSpeech;
+                        pendingSpeech = "";
+                        try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
+                    }
+                }
+            });
+            return;
+        }
+        if (ttsReady) {
+            try { tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
+        }
+    }
+
+    private void handleVoiceCommand(final String text, final boolean fromVoice) {
+        VoiceCommands.Command cmd = VoiceCommands.parse(text);
+        String prefix = "«" + text + "» → " + cmd.label;
+        if (voiceResultView != null) {
+            voiceResultView.setText(prefix);
+            voiceResultView.setTextColor(ui.text());
+        }
+        switch (cmd.kind) {
+            case "action":
+                if (cmd.dangerous) {
+                    new AlertDialog.Builder(this).setTitle(cmd.label).setMessage("Выполнить «" + cmd.label + "» на компьютере?")
+                            .setNegativeButton("Отмена", (d, w) -> { if (fromVoice) speakReply("Отменено"); })
+                            .setPositiveButton("Выполнить", (d, w) -> executeVoiceAction(cmd, fromVoice)).show();
+                } else {
+                    executeVoiceAction(cmd, fromVoice);
+                }
+                break;
+            case "key":
+                speakNextResult = fromVoice;
+                key(cmd.value);
+                break;
+            case "type":
+                speakNextResult = fromVoice;
+                type(cmd.value);
+                break;
+            case "tab":
+                try {
+                    int index = Integer.parseInt(cmd.value);
+                    if (index >= 0 && index < TAB_TITLES.length) {
+                        flushTyped();
+                        currentTab = index;
+                        renderTabs();
+                        renderTab();
+                        reportOk(cmd.label, "");
+                    }
+                } catch (Exception ignored) { }
+                break;
+            case "status":
+                showVoiceStatus(fromVoice);
+                break;
+            case "clip_get":
+                speakNextResult = fromVoice;
+                getPcClipboard();
+                break;
+            case "clip_send":
+                speakNextResult = fromVoice;
+                sendAndroidClipboard();
+                break;
+            default:
+                String hint = "Не поняла команду. Попробуйте: «громче», «тише», «пауза», «заблокируй компьютер», «сверни все окна», «напиши привет».";
+                if (voiceResultView != null) {
+                    voiceResultView.setText("«" + text + "» → " + hint);
+                    voiceResultView.setTextColor(ui.warning());
+                }
+                if (fromVoice) speakReply("Не поняла команду");
+                break;
+        }
+    }
+
+    private void executeVoiceAction(VoiceCommands.Command cmd, boolean fromVoice) {
+        speakNextResult = fromVoice;
+        for (int i = 0; i < cmd.repeat; i++) action(cmd.value);
+    }
+
+    private void showVoiceStatus(final boolean fromVoice) {
+        speakNextResult = fromVoice;
+        io.execute(() -> {
+            try {
+                JSONObject data = callGet("/api/status");
+                JSONObject stats = null;
+                try { stats = callGet("/api/stats").optJSONObject("stats"); } catch (Exception ignored) { }
+                final JSONObject st = data.optJSONObject("status");
+                final JSONObject s = stats;
+                uiHandler.post(() -> {
+                    if (destroyed) return;
+                    StringBuilder sb = new StringBuilder();
+                    boolean boot = st != null && st.optBoolean("boot", false);
+                    boolean locked = st != null && st.optBoolean("locked", false);
+                    sb.append("Экран: ").append(boot ? "экран входа Windows" : locked ? "заблокирован" : "рабочий стол активен").append("\n");
+                    JSONObject fg = st == null ? null : st.optJSONObject("foreground");
+                    String title = fg == null ? "" : fg.optString("title", "");
+                    if (!title.isEmpty()) sb.append("Окно: ").append(title).append("\n");
+                    if (s != null) {
+                        if (!s.isNull("cpu_percent")) sb.append("Процессор: ").append(s.optDouble("cpu_percent")).append("%\n");
+                        if (!s.isNull("mem_percent")) sb.append("Память: ").append(s.optDouble("mem_percent")).append("%\n");
+                        if (!s.isNull("uptime")) sb.append("Включён: ").append(formatUptime(s.optLong("uptime")));
+                    }
+                    String summary = sb.toString().trim();
+                    if (voiceResultView != null) {
+                        voiceResultView.setText(summary);
+                        voiceResultView.setTextColor(ui.text());
+                    }
+                    speakNextResult = false;
+                    String speech = (locked || boot ? "Экран " + (boot ? "входа Windows" : "заблокирован") + ". " : "ПК работает, рабочий стол активен. ")
+                            + (!title.isEmpty() ? "Открыто: " + title + ". " : "")
+                            + (s != null && !s.isNull("cpu_percent") ? "Процессор " + Math.round(s.optDouble("cpu_percent")) + " процентов, память " + Math.round(s.optDouble("mem_percent", 0)) + " процентов." : "");
+                    if (fromVoice) speakReply(speech);
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> reportError("Статус ПК", e));
+            }
+        });
+    }
+
+    private void buildVoiceTab() {
+        LinearLayout micCard = ui.card();
+        micCard.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        FrameLayout holder = new FrameLayout(this);
+        LinearLayout.LayoutParams holderLp = new LinearLayout.LayoutParams(ui.dp(156), ui.dp(156));
+        holderLp.setMargins(0, ui.dp(10), 0, ui.dp(4));
+        holder.setLayoutParams(holderLp);
+
+        voiceRing = new View(this);
+        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(ui.dp(104), ui.dp(104), Gravity.CENTER);
+        voiceRing.setLayoutParams(ringLp);
+        voiceRing.setBackground(ui.rounded(ui.accentSoft(), 60));
+        voiceRing.setAlpha(0.45f);
+        holder.addView(voiceRing);
+
+        voiceMic = new ImageView(this);
+        FrameLayout.LayoutParams micLp = new FrameLayout.LayoutParams(ui.dp(92), ui.dp(92), Gravity.CENTER);
+        voiceMic.setLayoutParams(micLp);
+        voiceMic.setImageResource(R.drawable.ic_mic);
+        voiceMic.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        voiceMic.setPadding(ui.dp(26), ui.dp(26), ui.dp(26), ui.dp(26));
+        voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 60));
+        voiceMic.setElevation(ui.dp(4));
+        voiceMic.setClickable(true);
+        voiceMic.setOnClickListener(v -> toggleVoice());
+        holder.addView(voiceMic);
+        micCard.addView(holder);
+
+        voiceStateView = ui.text("Нажмите на микрофон и скажите команду", 14, ui.muted());
+        voiceStateView.setGravity(Gravity.CENTER);
+        voiceStateView.setPadding(0, ui.dp(4), 0, 0);
+        micCard.addView(voiceStateView);
+
+        voicePhraseView = ui.bold("", 17, ui.text());
+        voicePhraseView.setGravity(Gravity.CENTER);
+        voicePhraseView.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), 0);
+        micCard.addView(voicePhraseView);
+
+        voiceResultView = ui.text("", 13.5f, ui.muted());
+        voiceResultView.setGravity(Gravity.CENTER);
+        voiceResultView.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), 0);
+        voiceResultView.setLineSpacing(ui.dp(2), 1f);
+        micCard.addView(voiceResultView);
+
+        TextView listenBtn = ui.primary("Слушать / Стоп", R.drawable.ic_mic);
+        listenBtn.setOnClickListener(v -> toggleVoice());
+        micCard.addView(listenBtn);
+        contentBox.addView(micCard);
+
+        LinearLayout opts = ui.card();
+        voiceContinuousSwitch = addSwitchRow(opts, "Непрерывное прослушивание",
+                "Микрофон снова включается после каждой команды", prefs.getBoolean("voice_continuous", false), value -> {
+                    prefs.edit().putBoolean("voice_continuous", value).apply();
+                    autoRestartVoice = value;
+                    if (value && !voiceListening && screen == SCREEN_CONTROL && currentTab == 7) startVoice();
+                });
+        View div = new View(this);
+        div.setBackgroundColor(ui.border());
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
+        dlp.setMargins(0, ui.dp(6), 0, ui.dp(6));
+        opts.addView(div, dlp);
+        voiceSpeakSwitch = addSwitchRow(opts, "Голосовые ответы",
+                "Озвучивать результат команды", prefs.getBoolean("voice_speak", true), value -> prefs.edit().putBoolean("voice_speak", value).apply());
+        contentBox.addView(opts);
+
+        contentBox.addView(ui.section("Примеры — нажмите, чтобы выполнить"));
+        LinearLayout examplesBox = ui.column();
+        LinearLayout line = null;
+        List<String> examples = VoiceCommands.examples();
+        for (int i = 0; i < examples.size(); i++) {
+            if (i % 2 == 0) { line = ui.row(); examplesBox.addView(line); }
+            final String example = examples.get(i);
+            TextView chip = ui.chip(example, 0);
+            chip.setOnClickListener(v -> handleVoiceCommand(example, false));
+            ui.addWeighted(line, chip, 1f);
+        }
+        if (line != null && examples.size() % 2 == 1) {
+            View spacer = new View(this);
+            ui.addWeighted(line, spacer, 1f);
+        }
+        contentBox.addView(examplesBox);
+
+        contentBox.addView(ui.section("Что можно сказать"));
+        LinearLayout help = ui.card();
+        help.addView(ui.text("• Громкость: «громче», «тише на три», «без звука»\n"
+                + "• Медиа: «пауза», «следующий трек», «предыдущий трек», «стоп»\n"
+                + "• Питание: «заблокируй компьютер», «разблокируй», «спящий режим», «перезагрузи компьютер», «выключи компьютер», «отмени выключение»\n"
+                + "• Окна: «сверни все окна», «переключи окно», «закрой окно», «открой проводник», «диспетчер задач»\n"
+                + "• Ввод: «напиши привет мир», «нажми энтер», «нажми пробел», «стрелка вниз»\n"
+                + "• Мышь: «клик», «правый клик», «двойной клик», «прокрути вниз»\n"
+                + "• Буфер: «скопируй с пк», «отправь буфер на пк»\n"
+                + "• Прочее: «статус», «открой экран», «открой клавиатуру», «открой файлы»", 13, ui.muted()));
+        contentBox.addView(help);
+
+        autoRestartVoice = prefs.getBoolean("voice_continuous", false);
     }
 
     // -- Mouse tab ------------------------------------------------------
@@ -1365,35 +1944,40 @@ public class MainActivity extends Activity {
     }
 
     private void buildPowerTab() {
-        contentBox.addView(ui.section("Питание и блокировка"));
-        LinearLayout row1 = ui.row();
+        contentBox.addView(ui.section("Блокировка и вход в Windows"));
+        LinearLayout row0 = ui.row();
         LinearLayout lock = ui.tile(R.drawable.ic_lock, "Заблокировать", Ui.STYLE_SOFT);
         lock.setOnClickListener(v -> action("lock"));
-        ui.addWeighted(row1, lock, 1f);
+        ui.addWeighted(row0, lock, 1f);
+        LinearLayout unlock = ui.tile(R.drawable.ic_unlock, "Разблокировать", Ui.STYLE_SUCCESS);
+        unlock.setOnClickListener(v -> action("unlock"));
+        ui.addWeighted(row0, unlock, 1f);
+        contentBox.addView(row0);
+
+        contentBox.addView(ui.section("Питание"));
+        LinearLayout row1 = ui.row();
         LinearLayout sleep = ui.tile(R.drawable.ic_moon, "Спящий режим", Ui.STYLE_SURFACE);
         sleep.setOnClickListener(v -> confirmPower("sleep", "Спящий режим", "Перевести компьютер в спящий режим?"));
         ui.addWeighted(row1, sleep, 1f);
+        LinearLayout hibernate = ui.tile(R.drawable.ic_stop, "Гибернация", Ui.STYLE_SURFACE);
+        hibernate.setOnClickListener(v -> confirmPower("hibernate", "Гибернация", "Перевести компьютер в режим гибернации?"));
+        ui.addWeighted(row1, hibernate, 1f);
         contentBox.addView(row1);
 
         LinearLayout row2 = ui.row();
-        LinearLayout hibernate = ui.tile(R.drawable.ic_stop, "Гибернация", Ui.STYLE_SURFACE);
-        hibernate.setOnClickListener(v -> confirmPower("hibernate", "Гибернация", "Перевести компьютер в режим гибернации?"));
-        ui.addWeighted(row2, hibernate, 1f);
         LinearLayout restart = ui.tile(R.drawable.ic_refresh, "Перезагрузка", Ui.STYLE_SURFACE);
         restart.setOnClickListener(v -> confirmPower("restart", "Перезагрузка", "Перезагрузить компьютер через 15 секунд?"));
         ui.addWeighted(row2, restart, 1f);
-        contentBox.addView(row2);
-
-        LinearLayout row3 = ui.row();
         LinearLayout shutdown = ui.tile(R.drawable.ic_power, "Выключить", Ui.STYLE_DANGER);
         shutdown.setOnClickListener(v -> confirmPower("shutdown", "Выключение", "Выключить компьютер через 15 секунд?"));
-        ui.addWeighted(row3, shutdown, 1f);
-        LinearLayout cancel = ui.tile(R.drawable.ic_check, "Отменить", Ui.STYLE_SUCCESS);
-        cancel.setOnClickListener(v -> action("cancel_shutdown"));
-        ui.addWeighted(row3, cancel, 1f);
-        contentBox.addView(row3);
+        ui.addWeighted(row2, shutdown, 1f);
+        contentBox.addView(row2);
 
-        TextView note = ui.caption("Выключение и перезагрузка запускаются с задержкой 15 секунд — её можно отменить кнопкой «Отменить».");
+        TextView cancel = ui.secondary("Отменить выключение / перезагрузку", R.drawable.ic_check);
+        cancel.setOnClickListener(v -> action("cancel_shutdown"));
+        contentBox.addView(cancel);
+
+        TextView note = ui.caption("Выключение и перезагрузка запускаются с задержкой 15 секунд — её можно отменить. Разблокировка на экране входа работает, когда в приложении задан пароль Windows (вкладка «ПК») и на ПК запущен агент разблокировки.");
         note.setGravity(Gravity.CENTER);
         note.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), 0);
         contentBox.addView(note);
@@ -1662,7 +2246,83 @@ public class MainActivity extends Activity {
 
     // -- PC tab: stats, clipboard, custom buttons, diagnostics ----------
 
+    private Switch addSwitchRow(LinearLayout parent, String title, String subtitle, boolean checked, final java.util.function.Consumer<Boolean> onChange) {
+        LinearLayout row = ui.row();
+        row.setPadding(0, ui.dp(6), 0, ui.dp(6));
+        LinearLayout texts = ui.column();
+        texts.addView(ui.bold(title, 15f, ui.text()));
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = ui.text(subtitle, 12.5f, ui.muted());
+            sub.setPadding(0, ui.dp(2), 0, 0);
+            texts.addView(sub);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        sw.setThumbTintList(new ColorStateList(states, new int[]{ui.accent(), ui.muted()}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{ui.accentSoft(), ui.surface2()}));
+        sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (!updatingSwitches) onChange.accept(isChecked);
+        });
+        row.addView(sw);
+        parent.addView(row);
+        return sw;
+    }
+
     private void buildPcTab() {
+        LinearLayout winCard = ui.card();
+        LinearLayout winHead = ui.row();
+        LinearLayout winIconBox = new LinearLayout(this);
+        winIconBox.setGravity(Gravity.CENTER);
+        winIconBox.setBackground(ui.rounded(ui.accentSoft(), 12));
+        ImageView winIcon = new ImageView(this);
+        winIcon.setImageResource(R.drawable.ic_unlock);
+        winIcon.setImageTintList(ColorStateList.valueOf(ui.accent()));
+        winIconBox.addView(winIcon, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+        winHead.addView(winIconBox, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
+        TextView winTitle = ui.bold("Экран и вход в Windows", 15, ui.text());
+        winTitle.setPadding(ui.dp(12), 0, 0, 0);
+        winHead.addView(winTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        winCard.addView(winHead);
+        pcStateBox = ui.text("Загрузка состояния…", 13, ui.muted());
+        pcStateBox.setPadding(0, ui.dp(10), 0, 0);
+        pcStateBox.setLineSpacing(ui.dp(3), 1f);
+        winCard.addView(pcStateBox);
+        TextView unlockBtn = ui.button("Разблокировать ПК", R.drawable.ic_unlock, Ui.STYLE_SUCCESS);
+        unlockBtn.setOnClickListener(v -> action("unlock"));
+        winCard.addView(unlockBtn);
+        LinearLayout winRow = ui.row();
+        TextView pwdBtn = ui.secondary("Пароль Windows…", R.drawable.ic_lock);
+        pwdBtn.setOnClickListener(v -> showPasswordDialog());
+        ui.addWeighted(winRow, pwdBtn, 1f);
+        TextView logBtn = ui.secondary("Журнал", R.drawable.ic_history);
+        logBtn.setOnClickListener(v -> showLogDialog());
+        ui.addWeighted(winRow, logBtn, 1f);
+        winCard.addView(winRow);
+        passwordStatusView = ui.text("Пароль Windows: проверка…", 12.5f, ui.muted());
+        passwordStatusView.setPadding(0, ui.dp(6), 0, 0);
+        winCard.addView(passwordStatusView);
+        agentStatusView = ui.text("Агент разблокировки: проверка…", 12.5f, ui.muted());
+        agentStatusView.setPadding(0, ui.dp(2), 0, 0);
+        winCard.addView(agentStatusView);
+        autologonSwitch = addSwitchRow(winCard, "Автовход Windows при включении",
+                "ПК сам войдёт в рабочий стол после включения (нужен агент)", false, value -> requestAutologon(value));
+        contentBox.addView(winCard);
+
+        contentBox.addView(ui.section("Скринсейвер и сон"));
+        LinearLayout powerCard = ui.card();
+        screensaverSwitch = addSwitchRow(powerCard, "Скринсейвер выключен",
+                "Отключает заставку и блокировку при простое", false, value -> action(value ? "screensaver_off" : "screensaver_on"));
+        View powerDivider = new View(this);
+        powerDivider.setBackgroundColor(ui.border());
+        LinearLayout.LayoutParams pdlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
+        pdlp.setMargins(0, ui.dp(6), 0, ui.dp(6));
+        powerCard.addView(powerDivider, pdlp);
+        keepAwakeSwitch = addSwitchRow(powerCard, "Не давать ПК засыпать",
+                "Экран и система не выключаются, пока режим включён", false, value -> action(value ? "keep_awake_on" : "keep_awake_off"));
+        contentBox.addView(powerCard);
+
         LinearLayout statsCard = ui.card();
         LinearLayout statsHead = ui.row();
         LinearLayout iconBox = new LinearLayout(this);
@@ -1715,7 +2375,147 @@ public class MainActivity extends Activity {
         diagBtn.setOnClickListener(v -> showDiagnostics());
         contentBox.addView(diagBtn);
 
+        updatePcState();
         fetchStats();
+        refreshPowerState();
+    }
+
+    private void refreshPowerState() {
+        if (client == null) return;
+        io.execute(() -> {
+            try {
+                JSONObject r = callGet("/api/power");
+                final JSONObject power = r.optJSONObject("power");
+                if (power != null) uiHandler.post(() -> applyPowerState(power));
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private void applyPowerState(JSONObject p) {
+        if (p == null) return;
+        updatingSwitches = true;
+        if (screensaverSwitch != null) screensaverSwitch.setChecked(!p.optBoolean("screensaver_enabled", false));
+        if (keepAwakeSwitch != null) keepAwakeSwitch.setChecked(p.optBoolean("keep_awake", false));
+        if (autologonSwitch != null) autologonSwitch.setChecked(p.optBoolean("autologon", false));
+        updatingSwitches = false;
+        boolean pwd = p.optBoolean("win_password_set", false);
+        boolean agent = p.optBoolean("agent", false);
+        if (passwordStatusView != null) {
+            passwordStatusView.setText(pwd ? "Пароль Windows: сохранён ✓" : "Пароль Windows: не задан");
+            passwordStatusView.setTextColor(pwd ? ui.success() : ui.warning());
+        }
+        if (agentStatusView != null) {
+            agentStatusView.setText(agent ? "Агент разблокировки: работает ✓"
+                    : "Агент разблокировки: не запущен — выполните INSTALL-UNLOCK-AGENT.bat от имени администратора на ПК");
+            agentStatusView.setTextColor(agent ? ui.success() : ui.warning());
+        }
+        updatePcState();
+    }
+
+    private void showPasswordDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0);
+        box.addView(ui.caption("Пароль Windows хранится только на вашем ПК в зашифрованном виде (DPAPI) и нужен для разблокировки экрана входа и автовхода. В приложение он не сохраняется."));
+        final EditText input = ui.edit("Пароль Windows", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(input);
+        new AlertDialog.Builder(this).setTitle("Пароль Windows")
+                .setView(box)
+                .setNegativeButton("Отмена", null)
+                .setNeutralButton("Очистить", (d, w) -> saveWindowsPassword(""))
+                .setPositiveButton("Сохранить", (d, w) -> saveWindowsPassword(input.getText().toString()))
+                .show();
+    }
+
+    private void saveWindowsPassword(final String password) {
+        io.execute(() -> {
+            try {
+                JSONObject r = callPost("/api/windows_password", new JSONObject().put("password", password));
+                reportOk(password.isEmpty() ? "Пароль Windows удалён" : "Пароль Windows сохранён", r.optString("detail", ""));
+                uiHandler.post(this::refreshPowerState);
+            } catch (Exception e) {
+                reportError("Пароль Windows", e);
+            }
+        });
+    }
+
+    private void requestAutologon(final boolean enabled) {
+        io.execute(() -> {
+            try {
+                JSONObject r = callPost("/api/autologon", new JSONObject().put("enabled", enabled));
+                reportOk(enabled ? "Автовход Windows включён" : "Автовход Windows выключен", r.optString("detail", ""));
+                uiHandler.post(this::refreshPowerState);
+            } catch (Exception e) {
+                reportError("Автовход Windows", e);
+                uiHandler.post(() -> {
+                    updatingSwitches = true;
+                    if (autologonSwitch != null) autologonSwitch.setChecked(!enabled);
+                    updatingSwitches = false;
+                });
+            }
+        });
+    }
+
+    private void updatePcState() {
+        if (pcStateBox == null) return;
+        if (serverStatus == null) {
+            pcStateBox.setText("Нет данных о состоянии ПК");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean boot = serverStatus.optBoolean("boot", false);
+        boolean locked = serverStatus.optBoolean("locked", false);
+        sb.append("Экран: ").append(boot ? "экран входа Windows (ПК перезагружен)" : locked ? "заблокирован" : "рабочий стол активен").append("\n");
+        JSONObject fg = serverStatus.optJSONObject("foreground");
+        if (fg != null) {
+            String title = fg.optString("title", "");
+            String proc = fg.optString("process", "");
+            if (!title.isEmpty() || !proc.isEmpty()) {
+                sb.append("Активное окно: ").append(title.isEmpty() ? proc : title)
+                        .append(proc.isEmpty() ? "" : " (" + proc + ")").append("\n");
+            }
+        }
+        int idle = serverStatus.optInt("idle_seconds", -1);
+        if (idle >= 0) {
+            String idleText = idle < 60 ? idle + " с" : idle < 3600 ? (idle / 60) + " мин" : (idle / 3600) + " ч " + ((idle % 3600) / 60) + " мин";
+            sb.append("Простой: ").append(idleText).append("\n");
+        }
+        sb.append("Скринсейвер: ").append(serverStatus.optBoolean("screensaver_enabled", false) ? "включён" : "выключен").append("\n");
+        sb.append("Режим «не засыпать»: ").append(serverStatus.optBoolean("keep_awake", false) ? "включён" : "выключен");
+        pcStateBox.setText(sb.toString());
+    }
+
+    private void updateBanner() {
+        if (bannerBox == null) return;
+        boolean boot = serverBoot;
+        boolean locked = serverLocked;
+        if (!boot && !locked) {
+            if (bannerBox.getChildCount() > 0) bannerBox.removeAllViews();
+            bannerBox.setTag(null);
+            return;
+        }
+        String tag = boot ? "boot" : "locked";
+        if (tag.equals(bannerBox.getTag())) return;
+        bannerBox.setTag(tag);
+        bannerBox.removeAllViews();
+        LinearLayout card = ui.card();
+        card.setBackground(ui.rounded(boot ? ui.accentSoft() : ui.dangerSoft(), 16, boot ? ui.accent() : ui.danger(), 1));
+        LinearLayout row = ui.row();
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_unlock);
+        icon.setImageTintList(ColorStateList.valueOf(boot ? ui.accent() : ui.danger()));
+        row.addView(icon, new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)));
+        LinearLayout texts = ui.column();
+        texts.setPadding(ui.dp(10), 0, 0, 0);
+        texts.addView(ui.bold(boot ? "ПК на экране входа Windows" : "Экран ПК заблокирован", 14.5f, ui.text()));
+        texts.addView(ui.text(boot ? "Введите пароль Windows — ПК войдёт в рабочий стол" : "Нажмите, чтобы разблокировать", 12, ui.muted()));
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row);
+        TextView btn = ui.button("Разблокировать", R.drawable.ic_unlock, Ui.STYLE_PRIMARY);
+        btn.setOnClickListener(v -> action("unlock"));
+        card.addView(btn);
+        bannerBox.addView(card);
+        ui.animateIn(card);
     }
 
     private void fetchStats() {
@@ -1776,15 +2576,20 @@ public class MainActivity extends Activity {
             try {
                 JSONObject r = callGet("/api/clipboard");
                 final String value = r.optString("text", "");
+                if (value.isEmpty()) {
+                    reportOk("Буфер обмена ПК", "пуст");
+                    uiHandler.post(() -> { if (!destroyed) Toast.makeText(this, "Буфер обмена ПК пуст", Toast.LENGTH_SHORT).show(); });
+                    return;
+                }
+                reportOk("Буфер обмена ПК", "скопирован на телефон");
                 uiHandler.post(() -> {
-                    if (value.isEmpty()) { Toast.makeText(this, "Буфер обмена ПК пуст", Toast.LENGTH_SHORT).show(); return; }
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                     cm.setPrimaryClip(ClipData.newPlainText("PC clipboard", value));
                     String preview = value.length() > 200 ? value.substring(0, 200) + "…" : value;
                     new AlertDialog.Builder(this).setTitle("Буфер обмена ПК скопирован на телефон")
                             .setMessage(preview).setPositiveButton("OK", null).show();
                 });
-            } catch (Exception e) { showActionError(e); }
+            } catch (Exception e) { reportError("Буфер обмена ПК", e); }
         });
     }
 
@@ -1797,8 +2602,7 @@ public class MainActivity extends Activity {
         }
         if (value.isEmpty()) { Toast.makeText(this, "Буфер обмена телефона пуст", Toast.LENGTH_SHORT).show(); return; }
         try {
-            send("/api/clipboard", new JSONObject().put("text", value));
-            Toast.makeText(this, "Буфер обмена отправлен на ПК", Toast.LENGTH_SHORT).show();
+            send("/api/clipboard", new JSONObject().put("text", value), "Отправить буфер обмена на ПК");
         } catch (Exception e) { showActionError(e); }
     }
 
@@ -1959,6 +2763,7 @@ public class MainActivity extends Activity {
         if (diagBody == null) return;
         StringBuilder sb = new StringBuilder();
         sb.append("Компьютер: ").append(profile == null ? "—" : profile.name).append("\n");
+        sb.append("Экран ПК: ").append(serverBoot ? "экран входа Windows" : serverLocked ? "заблокирован" : "рабочий стол активен").append("\n");
         if (profile != null && profile.hasRelay()) {
             sb.append("Подключение: через встроенный релей\n");
             sb.append("Релей: ").append(profile.relayHost).append(":").append(profile.relayPort).append(" · комната ").append(profile.relayRoom).append("\n");
@@ -2024,6 +2829,14 @@ public class MainActivity extends Activity {
         monitorGen++;
     }
 
+    private String statusSuffix() {
+        if (serverBoot) return " · экран входа";
+        if (serverLocked) return " · экран заблокирован";
+        String title = serverForeground == null ? "" : serverForeground.trim();
+        if (!title.isEmpty()) return " · " + (title.length() > 26 ? title.substring(0, 26) + "…" : title);
+        return "";
+    }
+
     private void scheduleMonitor(final int gen, long delayMs) {
         uiHandler.postDelayed(new Runnable() {
             @Override public void run() {
@@ -2032,25 +2845,43 @@ public class MainActivity extends Activity {
                     long t0 = SystemClock.elapsedRealtime();
                     boolean ok;
                     String err = "";
-                    JSONObject h = null;
-                    try { h = client.health(); ok = true; }
+                    JSONObject data = null;
+                    try { data = callGet("/api/status"); ok = true; }
                     catch (Exception e) { ok = false; err = ApiClient.friendlyError(e); }
                     final long ms = SystemClock.elapsedRealtime() - t0;
                     if (gen != monitorGen) return;
                     final boolean fok = ok;
                     final String errMsg = err;
-                    final JSONObject health = h;
+                    final JSONObject payload = data;
                     uiHandler.post(() -> {
                         if (gen != monitorGen) return;
-                        if (fok) {
+                        if (fok && payload != null) {
                             lastLatency = ms;
                             lastError = "";
-                            if (health != null) {
-                                serverVersion = health.optString("version", serverVersion);
-                                serverHostname = health.optString("hostname", serverHostname);
-                                serverTls = health.optBoolean("tls", serverTls);
+                            serverVersion = payload.optString("version", serverVersion);
+                            serverHostname = payload.optString("hostname", serverHostname);
+                            JSONObject st = payload.optJSONObject("status");
+                            if (st != null) {
+                                serverStatus = st;
+                                serverBoot = st.optBoolean("boot", false);
+                                serverLocked = st.optBoolean("locked", false);
+                                JSONObject fg = st.optJSONObject("foreground");
+                                serverForeground = fg == null ? "" : fg.optString("title", "");
                             }
-                            setConnection(true, "Подключено · " + ms + " мс");
+                            JSONArray activity = payload.optJSONArray("activity");
+                            if (activity != null) {
+                                StringBuilder sb = new StringBuilder();
+                                for (int i = 0; i < Math.min(activity.length(), 12); i++) {
+                                    JSONObject item = activity.optJSONObject(i);
+                                    if (item == null) continue;
+                                    sb.append("  ").append(item.optBoolean("ok", true) ? "✓ " : "✗ ")
+                                            .append(item.optString("text", "")).append("\n");
+                                }
+                                serverActivityText = sb.toString();
+                            }
+                            setConnection(true, "Онлайн · " + ms + " мс" + statusSuffix());
+                            updateBanner();
+                            updatePcState();
                         } else {
                             lastError = errMsg;
                             setConnection(false, "Нет связи");

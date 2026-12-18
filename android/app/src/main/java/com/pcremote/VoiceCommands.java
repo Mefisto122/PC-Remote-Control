@@ -1,0 +1,235 @@
+package com.pcremote;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Turns a recognized Russian phrase into a remote-control command.
+ * The parser is deterministic and works fully offline; the server never receives audio.
+ */
+public class VoiceCommands {
+    public static class Command {
+        public final String kind;     // action | key | type | tab | status | clip_get | clip_send | unknown
+        public final String value;    // action name / key / text / tab index
+        public final String label;    // human readable description in Russian
+        public final boolean dangerous;
+        public final int repeat;
+
+        public Command(String kind, String value, String label, boolean dangerous, int repeat) {
+            this.kind = kind;
+            this.value = value;
+            this.label = label;
+            this.dangerous = dangerous;
+            this.repeat = Math.max(1, repeat);
+        }
+
+        public static Command unknown() { return new Command("unknown", "", "Команда не распознана", false, 1); }
+    }
+
+    private static final Pattern TYPE_PATTERN = Pattern.compile(
+            "^(напиши|напечатай|введи|набери)\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
+
+    private static final String RU_KEYS = "йцукенгшщзхъфывапролджэячсмитьбю";
+    private static final String EN_KEYS = "qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+
+    private static String normalize(String raw) {
+        String text = raw == null ? "" : raw.toLowerCase(Locale.ROOT).replace('ё', 'е');
+        text = text.replaceAll("[^\\p{L}\\p{N}\\s]", " ");
+        return text.replaceAll("\\s+", " ").trim();
+    }
+
+    private static Command action(String action, String label, boolean dangerous) {
+        return new Command("action", action, label, dangerous, 1);
+    }
+
+    private static Command action(String action, String label, boolean dangerous, int repeat) {
+        return new Command("action", action, label, dangerous, repeat);
+    }
+
+    private static Command key(String key, String label) {
+        return new Command("key", key, label, false, 1);
+    }
+
+    private static int repeatCount(String text) {
+        Matcher digits = Pattern.compile("(?:на\\s+)?(\\d{1,2})\\b").matcher(text);
+        while (digits.find()) {
+            try {
+                int value = Integer.parseInt(digits.group(1));
+                if (value >= 2 && value <= 10) return value;
+            } catch (Exception ignored) { }
+        }
+        String[][] words = {
+                {"два", "2"}, {"две", "2"}, {"три", "3"}, {"четыре", "4"}, {"пять", "5"},
+                {"шесть", "6"}, {"семь", "7"}, {"восемь", "8"}, {"девять", "9"}, {"десять", "10"}
+        };
+        for (String[] pair : words) {
+            if (text.matches(".*\\b" + pair[0] + "\\b.*")) return Integer.parseInt(pair[1]);
+        }
+        return 1;
+    }
+
+    private static String ruToLatin(String ch) {
+        int index = RU_KEYS.indexOf(ch);
+        if (index >= 0 && index < EN_KEYS.length()) return String.valueOf(EN_KEYS.charAt(index));
+        return ch;
+    }
+
+    private static String namedKey(String text) {
+        if (text.contains("энтер") || text.contains("enter") || text.contains("ввод")) return "enter";
+        if (text.contains("пробел") || text.contains("space")) return "space";
+        if (text.contains("таб") || text.contains("tab")) return "tab";
+        if (text.contains("эскейп") || text.contains("escape") || text.contains("esc") || text.contains("эск")) return "esc";
+        if (text.contains("бэкспейс") || text.contains("backspace") || text.contains("удали")) return "backspace";
+        if (text.contains("делит") || text.contains("delete") || text.contains(" дел")) return "delete";
+        if (text.contains("вверх") || text.contains("стрелк") && text.contains("верх")) return "up";
+        if (text.contains("вниз") || text.contains("стрелк") && text.contains("низ")) return "down";
+        if (text.contains("влево") || text.contains("налево")) return "left";
+        if (text.contains("вправо") || text.contains("направо")) return "right";
+        if (text.contains("хоум") || text.contains("home")) return "home";
+        if (text.contains("энд") || text.contains("end")) return "end";
+        if (text.contains("page up") || text.contains("пейдж ап")) return "pageup";
+        if (text.contains("page down") || text.contains("пейдж даун")) return "pagedown";
+        if (text.contains("капс") || text.contains("caps")) return "capslock";
+        if (text.contains("принтскрин") || text.contains("printscreen") || text.contains("print screen")) return "printscreen";
+        Matcher fn = Pattern.compile("\\bf([1-9]|1[0-2])\\b").matcher(text);
+        if (fn.find()) return "f" + fn.group(1);
+        Matcher letter = Pattern.compile("(?:букву|клавишу|буква)?\\s*([а-яa-z0-9])\\b").matcher(text);
+        if (letter.find()) {
+            String ch = letter.group(1);
+            if (ch.matches("[а-я]")) ch = ruToLatin(ch);
+            if (ch.matches("[a-z0-9]")) return ch;
+        }
+        return null;
+    }
+
+    public static Command parse(String raw) {
+        String original = raw == null ? "" : raw.trim();
+        if (original.isEmpty()) return Command.unknown();
+        String t = normalize(original);
+
+        Matcher typeMatcher = TYPE_PATTERN.matcher(original);
+        if (typeMatcher.matches()) {
+            String text = typeMatcher.group(2).trim();
+            if (!text.isEmpty()) return new Command("type", text, "Написать: " + text, false, 1);
+        }
+
+        // Power and lock
+        if (t.contains("разблокир")) return action("unlock", "Разблокировать ПК", false);
+        if (t.contains("заблокир")) return action("lock", "Заблокировать ПК", false);
+        if (t.contains("отмен") && (t.contains("выключ") || t.contains("перезагруз"))) {
+            return action("cancel_shutdown", "Отменить выключение", false);
+        }
+        if (t.contains("перезагруз")) return action("restart", "Перезагрузить ПК", true);
+        if (t.contains("гиберн")) return action("hibernate", "Гибернация", true);
+        if (t.contains("спящ") || t.contains("усып")) return action("sleep", "Спящий режим", true);
+        if (t.contains("выключ")) {
+            if (t.contains("звук") || t.contains("музык")) return action("volumemute", "Выключить звук", false);
+            return action("shutdown", "Выключить ПК", true);
+        }
+        if (t.contains("тишина") || t.contains("без звука") || t.contains("выключи звук") || t.contains("отключи звук")) {
+            return action("volumemute", "Выключить звук", false);
+        }
+
+        // Volume
+        if (t.contains("громче") || t.contains("прибавь звук") || t.contains("увеличь громкость")
+                || t.contains("громкость больше") || t.contains("громкость плюс") || t.contains("погромче")) {
+            int count = repeatCount(t);
+            return action("volumeup", count > 1 ? "Громче ×" + count : "Громче", false, count);
+        }
+        if (t.contains("тише") || t.contains("убавь звук") || t.contains("уменьши громкость")
+                || t.contains("громкость меньше") || t.contains("громкость минус") || t.contains("потише")) {
+            int count = repeatCount(t);
+            return action("volumedown", count > 1 ? "Тише ×" + count : "Тише", false, count);
+        }
+
+        // Media
+        if (t.contains("предыдущ")) return key("prevtrack", "Предыдущий трек");
+        if (t.contains("следующ") || t.equals("дальше") || t.contains("переключи трек")) {
+            return key("nexttrack", "Следующий трек");
+        }
+        if (t.contains("пауз") || t.contains("воспроизвед") || t.contains("продолжи") || t.contains("играй") || t.contains("плей")) {
+            return key("playpause", "Пауза / пуск");
+        }
+        if (t.contains("стоп")) return key("stop", "Стоп");
+
+        // Clipboard
+        if (t.contains("буфер") || t.contains("скопируй с пк") || t.contains("скопируй с компьютера")) {
+            if (t.contains("отправ") || t.contains("на пк")) return new Command("clip_send", "", "Отправить буфер обмена на ПК", false, 1);
+            return new Command("clip_get", "", "Получить буфер обмена с ПК", false, 1);
+        }
+
+        // Windows shortcuts
+        if (t.contains("сверни") || t.contains("рабочий стол") || t.contains("покажи стол")) {
+            return key("win+d", "Свернуть все окна");
+        }
+        if ((t.contains("переключ") && (t.contains("окн") || t.contains("программ"))) || t.contains("альт таб")
+                || t.contains("следующее окно")) {
+            return key("alt+tab", "Переключить окно");
+        }
+        if (t.contains("закрой окно") || t.contains("закрыть окно")) return key("alt+f4", "Закрыть окно");
+        if (t.contains("проводник")) return key("win+e", "Открыть проводник");
+        if (t.contains("диспетчер задач")) return key("ctrl+shift+esc", "Диспетчер задач");
+        if (t.contains("выдели все") || t.contains("выделить все")) return key("ctrl+a", "Выделить всё");
+        if (t.contains("сохрани")) return key("ctrl+s", "Сохранить");
+        if (t.contains("отмен")) return key("ctrl+z", "Отменить действие");
+        if (t.contains("копируй") || t.contains("копир")) return key("ctrl+c", "Копировать");
+        if (t.contains("вставь")) return key("ctrl+v", "Вставить");
+
+        // Local screens
+        if (t.contains("открой") || t.contains("покажи")) {
+            if (t.contains("экран")) return new Command("tab", "6", "Открыть вкладку «Экран»", false, 1);
+            if (t.contains("клавиатур")) return new Command("tab", "1", "Открыть вкладку «Клавиатура»", false, 1);
+            if (t.contains("мышь") || t.contains("тачпад")) return new Command("tab", "0", "Открыть вкладку «Мышь»", false, 1);
+            if (t.contains("медиа") || t.contains("музык")) return new Command("tab", "2", "Открыть вкладку «Медиа»", false, 1);
+            if (t.contains("питани")) return new Command("tab", "3", "Открыть вкладку «Питание»", false, 1);
+            if (t.contains("файл")) return new Command("tab", "4", "Открыть вкладку «Файлы»", false, 1);
+            if (t.contains("компьютер") || t.contains(" пк")) return new Command("tab", "5", "Открыть вкладку «ПК»", false, 1);
+            if (t.contains("голос")) return new Command("tab", "7", "Открыть вкладку «Голос»", false, 1);
+        }
+
+        // Status
+        if (t.contains("статус") || t.contains("состояние") || t.contains("что на компьютер")
+                || t.contains("что происходит") || t.contains("как дела") || t.contains("что там")) {
+            return new Command("status", "", "Показать состояние ПК", false, 1);
+        }
+
+        // Mouse
+        if (t.contains("двойн") && (t.contains("клик") || t.contains("щелч"))) return action("doubleclick", "Двойной клик", false);
+        if ((t.contains("прав") && (t.contains("клик") || t.contains("щелч"))) || t.contains("клик правой")) {
+            return action("rightclick", "Правый клик", false);
+        }
+        if (t.contains("средн") && (t.contains("клик") || t.contains("кнопк"))) return action("middleclick", "Средняя кнопка мыши", false);
+        if (t.contains("клик") || t.contains("щелк") || t.contains("щелч")) return action("click", "Клик", false);
+        if (t.contains("прокрут") || t.contains("скролл") || t.contains("пролист")) {
+            if (t.contains("вниз")) return action("scrolldown", "Прокрутка вниз", false);
+            if (t.contains("вверх")) return action("scrollup", "Прокрутка вверх", false);
+        }
+
+        // Named keys
+        if (t.startsWith("нажми") || t.startsWith("нажать") || t.startsWith("клавиша") || t.startsWith("стрелк")) {
+            String keyName = namedKey(t);
+            if (keyName != null) return key(keyName, "Клавиша " + keyName.toUpperCase(Locale.ROOT));
+        }
+
+        return Command.unknown();
+    }
+
+    /** Examples shown in the voice tab. */
+    public static List<String> examples() {
+        List<String> list = new ArrayList<>();
+        list.add("Громче");
+        list.add("Тише");
+        list.add("Пауза");
+        list.add("Следующий трек");
+        list.add("Заблокировать");
+        list.add("Разблокировать");
+        list.add("Сверни все окна");
+        list.add("Переключи окно");
+        list.add("Статус");
+        return list;
+    }
+}

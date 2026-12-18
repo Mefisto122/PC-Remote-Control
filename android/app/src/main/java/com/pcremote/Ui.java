@@ -9,8 +9,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -184,6 +187,56 @@ public class Ui {
     }
 
     // ------------------------------------------------------------------
+    // Motion
+    // ------------------------------------------------------------------
+
+    /** Smooth fade + slide-up entrance for a whole screen or tab content. */
+    public void animateIn(View view) {
+        view.animate().cancel();
+        view.setAlpha(0f);
+        view.setTranslationY(dp(14));
+        view.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    /** Subtle press-scale feedback; returns false so the click listener still runs. */
+    public void pressable(final View view) {
+        view.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    v.animate().cancel();
+                    v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(70).setInterpolator(new DecelerateInterpolator()).start();
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    v.animate().cancel();
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(170).setInterpolator(new OvershootInterpolator(2.2f)).start();
+                }
+                return false;
+            }
+        });
+    }
+
+    /** Small pill-shaped action chip used for voice examples. */
+    public TextView chip(String label, int iconRes) {
+        TextView view = new TextView(a);
+        view.setText(label);
+        view.setTextSize(13);
+        view.setGravity(Gravity.CENTER);
+        view.setSingleLine(true);
+        view.setPadding(dp(10), dp(10), dp(10), dp(10));
+        view.setClickable(true);
+        view.setFocusable(true);
+        view.setBackground(ripple(surface(), 14, border()));
+        view.setTextColor(text());
+        if (iconRes != 0) {
+            view.setCompoundDrawablesWithIntrinsicBounds(iconRes, 0, 0, 0);
+            view.setCompoundDrawablePadding(dp(6));
+            view.setCompoundDrawableTintList(ColorStateList.valueOf(accent()));
+        }
+        pressable(view);
+        return view;
+    }
+
+    // ------------------------------------------------------------------
     // Buttons
     // ------------------------------------------------------------------
 
@@ -233,6 +286,7 @@ public class Ui {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(5), 0, dp(5));
         view.setLayoutParams(lp);
+        pressable(view);
         return view;
     }
 
@@ -284,6 +338,7 @@ public class Ui {
         caption.setPadding(0, dp(7), 0, 0);
         caption.setMaxLines(2);
         tile.addView(caption);
+        pressable(tile);
         return tile;
     }
 
@@ -299,6 +354,7 @@ public class Ui {
         view.setFocusable(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
         view.setLayoutParams(lp);
+        pressable(view);
         return view;
     }
 

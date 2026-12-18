@@ -1,4 +1,4 @@
-# PC Remote Control 3.0 — Windows-сервер
+# PC Remote Control 3.3 — Windows-сервер
 
 Серверная часть единой системы PC Remote Control (вместе с Android-приложением). Работает в домашней сети и через интернет — через собственный релей проекта (без сторонних программ и VPN).
 
@@ -14,6 +14,7 @@
 - `ALLOW-FIREWALL-PRIVATE.bat` — разрешить порт 8765 только для частной сети (запуск от администратора).
 - `REMOVE-FIREWALL-RULE.bat` — удалить правило.
 - `INSTALL-AUTOSTART.bat` / `REMOVE-AUTOSTART.bat` — автозапуск при входе в Windows.
+- `INSTALL-UNLOCK-AGENT.bat` / `REMOVE-UNLOCK-AGENT.bat` — агент разблокировки (от имени администратора): запуск от SYSTEM при загрузке, доступ к ПК на экране входа Windows, разблокировка по паролю из приложения, автовход Windows. Задача `PCRemoteUnlockAgent`.
 - `build_exe.bat` — пересобрать `PCRemoteServer.exe`.
 - `server.py --new-pin` — сгенерировать новый PIN; `--reset-pairings` — забыть все сопряжённые устройства.
 

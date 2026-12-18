@@ -73,6 +73,33 @@ def main() -> int:
     check("stats", status == 200 and "stats" in stats, f"{status} {stats}")
     print("   stats:", json.dumps(stats.get("stats", {}), ensure_ascii=False)[:200])
 
+    status, live = call(base, "GET", "/api/status", token=token)
+    st = live.get("status", {}) if isinstance(live, dict) else {}
+    check("status", status == 200 and live.get("ok") is True and "locked" in st and isinstance(live.get("activity"), list),
+          f"{status} {live}")
+    print("   status:", json.dumps(st, ensure_ascii=False)[:200])
+
+    status, power = call(base, "GET", "/api/power", token=token)
+    pw = power.get("power", {}) if isinstance(power, dict) else {}
+    check("power", status == 200 and power.get("ok") is True and "screensaver_enabled" in pw and "keep_awake" in pw,
+          f"{status} {power}")
+
+    status, awake = call(base, "POST", "/api/action", {"action": "keep_awake_on"}, token=token)
+    check("keep_awake_on", status == 200 and awake.get("ok") is True and "detail" in awake, f"{status} {awake}")
+    status, awake = call(base, "POST", "/api/action", {"action": "keep_awake_off"}, token=token)
+    check("keep_awake_off", status == 200 and awake.get("ok") is True, f"{status} {awake}")
+
+    status, pwd = call(base, "POST", "/api/windows_password", {"password": ""}, token=token)
+    check("windows_password clear", status == 200 and pwd.get("ok") is True and pwd.get("win_password_set") is False,
+          f"{status} {pwd}")
+
+    status, auto = call(base, "POST", "/api/autologon", {"enabled": False}, token=token)
+    check("autologon needs agent", (status == 400 and auto.get("ok") is False) or (status == 200 and auto.get("ok") is True),
+          f"{status} {auto}")
+
+    status, live2 = call(base, "GET", "/api/status", token=token)
+    check("activity recorded", status == 200 and len(live2.get("activity", [])) > 0, str(live2)[:200])
+
     status, clip = call(base, "GET", "/api/clipboard", token=token)
     check("clipboard get", status == 200 and "text" in clip, f"{status} {clip}")
 

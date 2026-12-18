@@ -18,6 +18,8 @@ Security model:
 from __future__ import annotations
 
 import argparse
+import base64
+import ctypes
 import datetime
 import hashlib
 import hmac
@@ -36,11 +38,17 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from collections import defaultdict, deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
+
+try:
+    import ctypes.wintypes as wintypes
+except Exception:  # pragma: no cover - non-Windows
+    wintypes = None
 
 try:
     import pyautogui
@@ -64,11 +72,56 @@ except ImportError:  # pragma: no cover
     ImageGrab = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
 PIN_WINDOW = 60.0
+AGENT_PORT = 8766
+
+
+def _arg_value(name: str) -> str:
+    try:
+        index = sys.argv.index(name)
+        return sys.argv[index + 1] if index + 1 < len(sys.argv) else ""
+    except ValueError:
+        return ""
+
+
+def _discover_user_config_dir() -> str:
+    """Find the interactive user's config folder (used when running as SYSTEM on the logon screen)."""
+    if os.name == "nt":
+        candidates = []
+        users_dir = Path(os.environ.get("SystemDrive", "C:") + "\\Users")
+        try:
+            for profile in users_dir.iterdir():
+                cfg = profile / "AppData" / "Roaming" / "PCRemote" / "config.json"
+                if cfg.is_file():
+                    candidates.append(cfg)
+        except OSError:
+            pass
+        if candidates:
+            try:
+                return str(max(candidates, key=lambda p: p.stat().st_mtime).parent)
+            except OSError:
+                return str(candidates[0].parent)
+    return str(Path(os.environ.get("ProgramData", str(Path.home()))) / "PCRemote")
+
+
+BOOT_SERVER = "--boot-server" in sys.argv
+AGENT_MODE = "--unlock-agent" in sys.argv
+TYPE_PASSWORD_MODE = "--type-password" in sys.argv
+_early_config_dir = _arg_value("--config-dir")
+if _early_config_dir:
+    os.environ["PCREMOTE_CONFIG_DIR"] = _early_config_dir
+elif BOOT_SERVER and not os.environ.get("PCREMOTE_CONFIG_DIR"):
+    os.environ["PCREMOTE_CONFIG_DIR"] = _discover_user_config_dir()
+PROGRAM_DATA_DIR = Path(
+    os.environ.get("PCREMOTE_PROGRAM_DATA")
+    or (Path(os.environ.get("ProgramData", str(Path.home()))) / "PCRemote")
+)
+AGENT_INFO_FILE = PROGRAM_DATA_DIR / "agent.json"
+UNLOCK_FILE = PROGRAM_DATA_DIR / "unlock.dat"
 
 pyautogui.PAUSE = 0.0
 pyautogui.FAILSAFE = False
@@ -145,6 +198,13 @@ USE_TLS = os.environ.get("PCREMOTE_TLS", "1" if CFG.get("tls", True) else "0").l
 UPLOAD_DIR = Path(
     os.environ.get("PCREMOTE_UPLOAD_DIR", str(Path.home() / "Downloads" / "PCRemote"))
 ).expanduser()
+if BOOT_SERVER and not os.environ.get("PCREMOTE_UPLOAD_DIR"):
+    # Running as SYSTEM on the logon screen: use the real user's Downloads folder.
+    try:
+        if CONFIG_DIR.parent.name == "Roaming" and CONFIG_DIR.parent.parent.name == "AppData":
+            UPLOAD_DIR = CONFIG_DIR.parent.parent.parent / "Downloads" / "PCRemote"
+    except Exception:
+        pass
 MAX_UPLOAD = max(1, int(os.environ.get("PCREMOTE_MAX_UPLOAD_MB", str(CFG.get("max_upload_mb", 512))))) * 1024 * 1024
 SHUTDOWN_DELAY = max(0, int(CFG.get("shutdown_delay", 15)))
 SERVER_NAME = str(CFG.get("server_name", socket.gethostname()))
@@ -418,6 +478,755 @@ def build_ssl_context() -> ssl.SSLContext | None:
 
 
 # --------------------------------------------------------------------------
+# Windows helpers: status, power, screensaver, DPAPI, Winlogon unlock
+# --------------------------------------------------------------------------
+
+_activity: deque[dict] = deque(maxlen=40)
+_activity_lock = threading.Lock()
+_keep_awake_thread: threading.Thread | None = None
+_keep_awake_stop: threading.Event | None = None
+
+
+def note_activity(text: str, ok: bool = True) -> None:
+    """Remember the last operations so the phone can show what the PC is doing."""
+    try:
+        with _activity_lock:
+            _activity.appendleft({"time": int(now()), "text": str(text)[:300], "ok": bool(ok)})
+    except Exception:
+        pass
+
+
+def recent_activity(limit: int = 20) -> list[dict]:
+    with _activity_lock:
+        return list(_activity)[:limit]
+
+
+if os.name == "nt":
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+    class _STARTUPINFOW(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
+                    ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+                    ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD), ("dwXCountChars", wintypes.DWORD),
+                    ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                    ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD), ("lpReserved2", ctypes.c_void_p),
+                    ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE), ("hStdError", wintypes.HANDLE)]
+
+    class _PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
+                    ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD)]
+
+    class _DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    _k32 = ctypes.windll.kernel32
+    _adv = ctypes.windll.advapi32
+    _u32 = ctypes.windll.user32
+    _crypt32 = ctypes.windll.crypt32
+
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _k32.WaitForSingleObject.restype = wintypes.DWORD
+    _k32.GetTickCount64.restype = ctypes.c_ulonglong
+    _k32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+    _k32.LocalFree.argtypes = [ctypes.c_void_p]
+    _k32.LocalFree.restype = ctypes.c_void_p
+    _adv.OpenProcessToken.restype = wintypes.BOOL
+    _adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    _adv.DuplicateTokenEx.restype = wintypes.BOOL
+    _adv.DuplicateTokenEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                      ctypes.POINTER(wintypes.HANDLE)]
+    _adv.CreateProcessAsUserW.restype = wintypes.BOOL
+    _adv.CreateProcessAsUserW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p,
+                                          ctypes.c_void_p, wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p,
+                                          wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p]
+    _u32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+    _u32.SendInput.restype = wintypes.UINT
+    _u32.GetWindowTextLengthW.argtypes = [wintypes.HANDLE]
+    _u32.GetWindowTextW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, ctypes.c_int]
+    _u32.GetForegroundWindow.restype = wintypes.HANDLE
+    _u32.GetWindowThreadProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _u32.OpenInputDesktop.restype = wintypes.HANDLE
+    _u32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _u32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    _u32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                               ctypes.POINTER(wintypes.DWORD)]
+    _crypt32.CryptProtectData.argtypes = [ctypes.POINTER(_DATA_BLOB), wintypes.LPCWSTR, ctypes.c_void_p,
+                                          ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD,
+                                          ctypes.POINTER(_DATA_BLOB)]
+    _crypt32.CryptProtectData.restype = wintypes.BOOL
+    _crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(_DATA_BLOB), ctypes.c_void_p, ctypes.c_void_p,
+                                            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD,
+                                            ctypes.POINTER(_DATA_BLOB)]
+    _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+
+
+def _dpapi(protect: bool, data: bytes) -> bytes:
+    if os.name != "nt":
+        raise RuntimeError("DPAPI доступен только в Windows")
+    buffer = ctypes.create_string_buffer(data, len(data))
+    blob_in = _DATA_BLOB(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _DATA_BLOB()
+    if protect:
+        ok = _crypt32.CryptProtectData(ctypes.byref(blob_in), "PCRemote", None, None, None, 0, ctypes.byref(blob_out))
+    else:
+        ok = _crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out))
+    if not ok:
+        raise RuntimeError("DPAPI: ошибка шифрования" if protect else "DPAPI: ошибка расшифровки")
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        _k32.LocalFree(blob_out.pbData)
+
+
+def protect_secret(text: str) -> str:
+    return base64.b64encode(_dpapi(True, text.encode("utf-8"))).decode("ascii")
+
+
+def unprotect_secret(blob: str) -> str:
+    return _dpapi(False, base64.b64decode(blob)).decode("utf-8")
+
+
+def _port_open(host: str, port: int, timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _session_id_of_current_process() -> int | None:
+    try:
+        if psutil is not None:
+            return int(psutil.Process().session_id())
+    except Exception:
+        pass
+    return None
+
+
+def _console_session_id() -> int:
+    if os.name != "nt":
+        return 0
+    return int(_k32.WTSGetActiveConsoleSessionId())
+
+
+def _windows_locked() -> bool | None:
+    """True when the workstation is locked / the logon screen is shown."""
+    if os.name != "nt":
+        return None
+    try:
+        if psutil is not None:
+            own_session = _session_id_of_current_process()
+            for proc in psutil.process_iter(["name"]):
+                try:
+                    name = (proc.info.get("name") or "").lower()
+                    if name == "logonui.exe":
+                        if own_session is None or proc.session_id() == own_session:
+                            return True
+                except Exception:
+                    continue
+        handle = _u32.OpenInputDesktop(0, False, 0x0001)
+        if not handle:
+            return True
+        try:
+            buffer = ctypes.create_unicode_buffer(256)
+            needed = wintypes.DWORD(0)
+            ok = _u32.GetUserObjectInformationW(handle, 2, buffer, ctypes.sizeof(buffer), ctypes.byref(needed))
+            name = buffer.value if ok else ""
+        finally:
+            _u32.CloseDesktop(handle)
+        return bool(name) and name.lower() != "default"
+    except Exception:
+        return None
+
+
+def _idle_seconds() -> int | None:
+    if os.name != "nt":
+        return None
+    try:
+        class _LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("dwTime", wintypes.DWORD)]
+
+        info = _LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not _u32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+        tick = int(_k32.GetTickCount64())
+        return int(max(0, (tick - int(info.dwTime)) / 1000.0))
+    except Exception:
+        return None
+
+
+def _foreground_window() -> dict | None:
+    if os.name != "nt":
+        return None
+    try:
+        hwnd = _u32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        length = int(_u32.GetWindowTextLengthW(hwnd))
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        _u32.GetWindowTextW(hwnd, buffer, length + 1)
+        pid = wintypes.DWORD(0)
+        _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        process = ""
+        if psutil is not None and pid.value:
+            try:
+                process = psutil.Process(int(pid.value)).name()
+            except Exception:
+                process = ""
+        return {"title": buffer.value[:200], "process": process}
+    except Exception:
+        return None
+
+
+def _read_hkcu(path: str, name: str, default=None):
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            value, _ = winreg.QueryValueEx(key, name)
+            return value
+    except Exception:
+        return default
+
+
+def screensaver_state() -> dict:
+    active = str(_read_hkcu(r"Control Panel\Desktop", "ScreenSaveActive", "0")).strip()
+    secure = str(_read_hkcu(r"Control Panel\Desktop", "ScreenSaverIsSecure", "0")).strip()
+    timeout = _read_hkcu(r"Control Panel\Desktop", "ScreenSaveTimeOut", "")
+    return {"enabled": active == "1", "secure": secure == "1", "timeout": str(timeout)}
+
+
+def set_screensaver(enabled: bool) -> str:
+    _require_windows()
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "ScreenSaveActive", 0, winreg.REG_SZ, "1" if enabled else "0")
+        if not enabled:
+            winreg.SetValueEx(key, "ScreenSaverIsSecure", 0, winreg.REG_SZ, "0")
+    try:
+        _u32.SystemParametersInfoW(0x0011, 1 if enabled else 0, None, 0x0001 | 0x0002)  # SPI_SETSCREENSAVEACTIVE
+    except Exception:
+        pass
+    return "Скринсейвер включён" if enabled else "Скринсейвер выключен, блокировка при простое снята"
+
+
+def set_keep_awake(enabled: bool) -> str:
+    _require_windows()
+    global _keep_awake_thread, _keep_awake_stop
+    with _lock:
+        if enabled:
+            if _keep_awake_thread is not None and _keep_awake_thread.is_alive():
+                return "Режим «не засыпать» уже включён"
+            stop = threading.Event()
+            _keep_awake_stop = stop
+
+            def loop() -> None:
+                ES_CONTINUOUS = 0x80000000
+                ES_SYSTEM_REQUIRED = 0x00000001
+                ES_DISPLAY_REQUIRED = 0x00000002
+                while not stop.is_set():
+                    try:
+                        _k32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+                    except Exception:
+                        pass
+                    stop.wait(20)
+                try:
+                    _k32.SetThreadExecutionState(ES_CONTINUOUS)
+                except Exception:
+                    pass
+
+            thread = threading.Thread(target=loop, daemon=True)
+            thread.start()
+            _keep_awake_thread = thread
+            return "ПК не будет засыпать и выключать экран"
+        if _keep_awake_stop is not None:
+            _keep_awake_stop.set()
+            _keep_awake_stop = None
+        return "Обычный режим сна включён"
+
+
+def keep_awake_active() -> bool:
+    return _keep_awake_thread is not None and _keep_awake_thread.is_alive()
+
+
+# ---- unlock agent (SYSTEM) -------------------------------------------------
+
+def agent_info() -> dict | None:
+    try:
+        if AGENT_INFO_FILE.exists():
+            data = json.loads(AGENT_INFO_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("token"):
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def agent_call(method: str, path: str, payload: dict | None = None, timeout: float = 4.0) -> dict | None:
+    """Call the SYSTEM unlock agent on loopback. Returns None when it is not running."""
+    info = agent_info()
+    if not info:
+        return None
+    try:
+        port = int(info.get("port", AGENT_PORT))
+        data = None if method == "GET" else json.dumps(payload or {}).encode("utf-8")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", data=data, method=method,
+            headers={"Content-Type": "application/json", "X-Agent-Token": str(info.get("token", ""))},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def read_unlock_password() -> str | None:
+    try:
+        if UNLOCK_FILE.exists():
+            return unprotect_secret(UNLOCK_FILE.read_text(encoding="ascii").strip())
+    except Exception:
+        pass
+    return None
+
+
+def write_unlock_password(password: str) -> None:
+    PROGRAM_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if password:
+        UNLOCK_FILE.write_text(protect_secret(password), encoding="ascii")
+        _restrict_file_acl(UNLOCK_FILE)
+    elif UNLOCK_FILE.exists():
+        UNLOCK_FILE.unlink()
+
+
+def _restrict_file_acl(path: Path) -> None:
+    try:
+        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F"],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+def _key_event(vk: int, scan: int, flags: int) -> "_INPUT":
+    item = _INPUT()
+    item.type = 1  # INPUT_KEYBOARD
+    item.u.ki.wVk = vk
+    item.u.ki.wScan = scan
+    item.u.ki.dwFlags = flags
+    item.u.ki.time = 0
+    item.u.ki.dwExtraInfo = 0
+    return item
+
+
+def _send_inputs(items: list) -> None:
+    array = (_INPUT * len(items))(*items)
+    _u32.SendInput(len(items), array, ctypes.sizeof(_INPUT))
+
+
+def _send_key_vk(vk: int) -> None:
+    _send_inputs([_key_event(vk, 0, 0), _key_event(vk, 0, 0x0002)])  # KEYEVENTF_KEYUP
+
+
+def _send_unicode(text: str) -> None:
+    for ch in text:
+        raw = ch.encode("utf-16-le")
+        for index in range(0, len(raw), 2):
+            unit = int.from_bytes(raw[index:index + 2], "little")
+            _send_inputs([_key_event(0, unit, 0x0004), _key_event(0, unit, 0x0004 | 0x0002)])
+        time.sleep(0.012)
+
+
+def type_password_on_desktop(password: str) -> str:
+    """Type the Windows password into the logon/lock screen shown on this desktop."""
+    _require_windows()
+    if not password:
+        raise RuntimeError("Пароль Windows не задан. Задайте его в приложении: вкладка «ПК» → «Пароль Windows».")
+    _send_key_vk(0x10)  # Shift: dismisses the lock-screen picture without typing text
+    time.sleep(0.45)
+    _send_unicode(password)
+    time.sleep(0.15)
+    _send_key_vk(0x0D)  # Enter
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        time.sleep(0.4)
+        if not _windows_locked():
+            return "Экран разблокирован — выполняется вход в Windows"
+    raise RuntimeError("Пароль отправлен, но экран всё ещё заблокирован. Проверьте пароль Windows.")
+
+
+def _self_command(*args: str) -> str:
+    parts = [f'"{sys.executable}"']
+    if not getattr(sys, "frozen", False):
+        parts.append(f'"{Path(__file__).resolve()}"')
+    for item in args:
+        parts.append(f'"{item}"' if (" " in item or item == "") else item)
+    return " ".join(parts)
+
+
+def _launch_in_console_session(cmdline: str, desktop: str = "WinSta0\\Winlogon", wait_ms: int = 0) -> bool:
+    """Start a process as SYSTEM in the active console session on the given desktop."""
+    _require_windows()
+    session = _console_session_id()
+    if session == 0xFFFFFFFF:
+        raise RuntimeError("Нет активной консольной сессии")
+    winlogon_pid = None
+    if psutil is not None:
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                if (proc.info.get("name") or "").lower() == "winlogon.exe" and proc.session_id() == session:
+                    winlogon_pid = int(proc.info["pid"])
+                    break
+            except Exception:
+                continue
+    if winlogon_pid is None:
+        raise RuntimeError("Процесс winlogon.exe не найден")
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_ALL_ACCESS = 0xF01FF
+    CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    CREATE_NEW_PROCESS_GROUP = 0x00000200
+    CREATE_NO_WINDOW = 0x08000000
+    h_proc = _k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, winlogon_pid)
+    if not h_proc:
+        raise RuntimeError("Не удалось открыть процесс winlogon.exe")
+    h_token = wintypes.HANDLE()
+    h_dup = wintypes.HANDLE()
+    try:
+        if not _adv.OpenProcessToken(h_proc, TOKEN_ALL_ACCESS, ctypes.byref(h_token)):
+            raise RuntimeError("Не удалось получить токен winlogon.exe")
+        if not _adv.DuplicateTokenEx(h_token, TOKEN_ALL_ACCESS, None, 2, 1, ctypes.byref(h_dup)):
+            raise RuntimeError("Не удалось продублировать токен")
+        startup = _STARTUPINFOW()
+        startup.cb = ctypes.sizeof(_STARTUPINFOW)
+        desktop_buffer = ctypes.create_unicode_buffer(desktop)
+        startup.lpDesktop = ctypes.cast(desktop_buffer, wintypes.LPWSTR)
+        info = _PROCESS_INFORMATION()
+        command_buffer = ctypes.create_unicode_buffer(cmdline)
+        ok = _adv.CreateProcessAsUserW(
+            h_dup, None, command_buffer, None, None, False,
+            CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            None, None, ctypes.byref(startup), ctypes.byref(info),
+        )
+        if not ok:
+            raise RuntimeError(f"CreateProcessAsUser не выполнен (код {ctypes.get_last_error()})")
+        try:
+            if wait_ms > 0:
+                _k32.WaitForSingleObject(info.hProcess, wait_ms)
+        finally:
+            _k32.CloseHandle(info.hThread)
+            _k32.CloseHandle(info.hProcess)
+        return True
+    finally:
+        if h_dup:
+            _k32.CloseHandle(h_dup)
+        if h_token:
+            _k32.CloseHandle(h_token)
+        _k32.CloseHandle(h_proc)
+
+
+def do_unlock() -> str:
+    _require_windows()
+    if not _windows_locked():
+        return "ПК не заблокирован — экран уже активен"
+    if BOOT_SERVER:
+        return type_password_on_desktop(read_unlock_password() or "")
+    result = agent_call("POST", "/unlock", {})
+    if result is None:
+        raise RuntimeError(
+            "Агент разблокировки не запущен. Запустите на ПК INSTALL-UNLOCK-AGENT.bat от имени администратора (один раз)."
+        )
+    if not result.get("ok"):
+        raise RuntimeError(str(result.get("error") or "Агент не смог разблокировать ПК"))
+    return str(result.get("detail") or "Экран разблокирован")
+
+
+# ---- autologon / agent server ---------------------------------------------
+
+def _autologon_state() -> bool:
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon") as key:
+            value, _ = winreg.QueryValueEx(key, "AutoAdminLogon")
+            return str(value).strip() == "1"
+    except Exception:
+        return False
+
+
+def _last_console_username() -> str:
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI") as key:
+            value, _ = winreg.QueryValueEx(key, "LastLoggedOnUser")
+            name = str(value).split("\\")[-1].strip()
+            if name:
+                return name
+    except Exception:
+        pass
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon") as key:
+            value, _ = winreg.QueryValueEx(key, "DefaultUserName")
+            if str(value).strip():
+                return str(value).strip()
+    except Exception:
+        pass
+    try:
+        users = Path(os.environ.get("SystemDrive", "C:") + "\\Users")
+        candidates = [p for p in users.iterdir() if p.is_dir() and p.name.lower() not in ("public", "default", "default user", "all users")]
+        if candidates:
+            return max(candidates, key=lambda p: p.stat().st_mtime).name
+    except Exception:
+        pass
+    return os.environ.get("USERNAME", "")
+
+
+def _console_user_logged_in() -> bool:
+    if os.name != "nt" or psutil is None:
+        return False
+    try:
+        session = _console_session_id()
+        for proc in psutil.process_iter(["name"]):
+            try:
+                if (proc.info.get("name") or "").lower() == "explorer.exe" and proc.session_id() == session:
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def _apply_autologon(enabled: bool) -> dict:
+    _require_windows()
+    import winreg
+    password = read_unlock_password() or ""
+    if enabled and not password:
+        return {"ok": False, "error": "Сначала задайте пароль Windows в приложении"}
+    user = _last_console_username()
+    if enabled and not user:
+        return {"ok": False, "error": "Не удалось определить имя пользователя Windows"}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+                            0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "AutoAdminLogon", 0, winreg.REG_SZ, "1" if enabled else "0")
+            if enabled:
+                winreg.SetValueEx(key, "DefaultUserName", 0, winreg.REG_SZ, user)
+                winreg.SetValueEx(key, "DefaultPassword", 0, winreg.REG_SZ, password)
+            else:
+                try:
+                    winreg.DeleteValue(key, "DefaultPassword")
+                except FileNotFoundError:
+                    pass
+    except Exception as exc:
+        return {"ok": False, "error": "Не удалось изменить реестр Windows: " + str(exc)}
+    if enabled:
+        # Do not lock the session automatically after idle / wake-up.
+        for args in (
+            ["powercfg", "/SETACVALUEINDEX", "SCHEME_CURRENT", "SUB_NONE", "CONSOLELOCK", "0"],
+            ["powercfg", "/SETDCVALUEINDEX", "SCHEME_CURRENT", "SUB_NONE", "CONSOLELOCK", "0"],
+            ["powercfg", "/SETEACTIVE", "SCHEME_CURRENT"],
+        ):
+            try:
+                subprocess.run(args, capture_output=True, timeout=10)
+            except Exception:
+                pass
+        try:
+            with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE,
+                                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+                                    0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "InactivityTimeoutSecs", 0, winreg.REG_DWORD, 0)
+        except Exception:
+            pass
+    return {"ok": True, "autologon": enabled,
+            "detail": "Автовход Windows включён" if enabled else "Автовход Windows выключен"}
+
+
+class _AgentHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        pass
+
+    def _send(self, status: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def _authorized(self) -> bool:
+        info = agent_info() or {}
+        token = self.headers.get("X-Agent-Token", "")
+        return bool(token) and hmac.compare_digest(token, str(info.get("token", "")))
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/ping":
+            return self._send(200, {"ok": True, "version": VERSION, "boot_server": _port_open("127.0.0.1", PORT, 0.2)})
+        if not self._authorized():
+            return self._send(403, {"ok": False, "error": "forbidden"})
+        if path == "/status":
+            return self._send(200, {
+                "ok": True, "autologon": _autologon_state(),
+                "password_set": bool(read_unlock_password()),
+                "boot_server": _port_open("127.0.0.1", PORT, 0.2),
+                "user_logged_in": _console_user_logged_in(),
+            })
+        self._send(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if not self._authorized():
+            return self._send(403, {"ok": False, "error": "forbidden"})
+        try:
+            body = json_body(self)
+            if path == "/password":
+                password = str(body.get("password", ""))
+                write_unlock_password(password)
+                return self._send(200, {"ok": True, "password_set": bool(password)})
+            if path == "/unlock":
+                if not read_unlock_password():
+                    return self._send(200, {"ok": False, "error": "Пароль Windows не задан. Задайте его в приложении: вкладка «ПК» → «Пароль Windows»."})
+                if not _windows_locked():
+                    return self._send(200, {"ok": True, "detail": "ПК не заблокирован — экран уже активен"})
+                cmdline = _self_command("--type-password")
+                _launch_in_console_session(cmdline, "WinSta0\\Winlogon")
+                deadline = time.time() + 12.0
+                while time.time() < deadline:
+                    time.sleep(0.4)
+                    if not _windows_locked():
+                        return self._send(200, {"ok": True, "detail": "Экран разблокирован"})
+                return self._send(200, {"ok": False, "error": "Пароль отправлен, но экран всё ещё заблокирован. Проверьте пароль Windows."})
+            if path == "/autologon":
+                return self._send(200, _apply_autologon(bool(body.get("enabled"))))
+            self._send(404, {"ok": False, "error": "not found"})
+        except Exception as exc:
+            self._send(200, {"ok": False, "error": str(exc) or "Ошибка агента"})
+
+
+def _user_server_port() -> int:
+    try:
+        cfg = Path(_discover_user_config_dir()) / "config.json"
+        return int(json.loads(cfg.read_text(encoding="utf-8")).get("port", PORT))
+    except Exception:
+        return PORT
+
+
+def _agent_watchdog(stop_event: threading.Event) -> None:
+    """Keep the boot server (phone access on the Windows logon screen) alive."""
+    while not stop_event.wait(2.5):
+        try:
+            if _console_user_logged_in():
+                continue
+            if _port_open("127.0.0.1", _user_server_port(), 0.3):
+                continue
+            cmdline = _self_command("--boot-server", "--config-dir", str(_discover_user_config_dir()))
+            _launch_in_console_session(cmdline, "WinSta0\\Winlogon")
+            stop_event.wait(3.0)
+        except Exception as exc:
+            print(f"[агент] не удалось запустить сервер экрана входа: {exc}", flush=True)
+
+
+def _boot_watch(stop_event: threading.Event) -> None:
+    """Boot server exits as soon as a real user session appears (the normal server takes over)."""
+    while not stop_event.wait(0.7):
+        if _console_user_logged_in():
+            time.sleep(1.8)
+            os._exit(0)
+
+
+def run_unlock_agent() -> None:
+    if os.name != "nt":
+        raise SystemExit("Агент разблокировки работает только в Windows.")
+    PROGRAM_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    info = agent_info()
+    if not info:
+        info = {"token": secrets.token_urlsafe(32), "port": AGENT_PORT}
+        _atomic_write(AGENT_INFO_FILE, json.dumps(info, ensure_ascii=False, indent=2))
+    port = int(os.environ.get("PCREMOTE_AGENT_PORT", str(info.get("port", AGENT_PORT))))
+    info["port"] = port
+    _atomic_write(AGENT_INFO_FILE, json.dumps(info, ensure_ascii=False, indent=2))
+    server = ThreadingHTTPServer(("127.0.0.1", port), _AgentHandler)
+    server.daemon_threads = True
+    stop_event = threading.Event()
+    threading.Thread(target=_agent_watchdog, args=(stop_event,), daemon=True).start()
+    print(f"[агент] Агент разблокировки PC Remote Control {VERSION} запущен на 127.0.0.1:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        server.server_close()
+
+
+def run_type_password() -> None:
+    """Helper running on the Winlogon desktop: types the saved password and presses Enter."""
+    try:
+        password = read_unlock_password() or ""
+        if password:
+            time.sleep(0.4)
+            type_password_on_desktop(password)
+    except Exception as exc:
+        print(f"[ввод пароля] {exc}", flush=True)
+
+
+# ---- status ----------------------------------------------------------------
+
+def live_status() -> dict:
+    locked = _windows_locked()
+    fg = _foreground_window()
+    return {
+        "locked": bool(locked),
+        "idle_seconds": _idle_seconds(),
+        "foreground": fg,
+        "boot": BOOT_SERVER,
+        "keep_awake": keep_awake_active(),
+        "screensaver_enabled": screensaver_state().get("enabled", False) if os.name == "nt" else False,
+    }
+
+
+def power_state() -> dict:
+    ss = screensaver_state() if os.name == "nt" else {"enabled": False, "secure": False, "timeout": ""}
+    agent = agent_call("GET", "/status", timeout=1.5)
+    password_set = bool(CFG.get("win_password_dpapi")) or bool(agent and agent.get("password_set"))
+    return {
+        "screensaver_enabled": bool(ss.get("enabled")),
+        "screensaver_secure": bool(ss.get("secure")),
+        "screensaver_timeout": str(ss.get("timeout", "")),
+        "keep_awake": keep_awake_active(),
+        "win_password_set": password_set,
+        "agent": agent is not None,
+        "autologon": _autologon_state() if os.name == "nt" else False,
+        "boot": BOOT_SERVER,
+    }
+
+
+# --------------------------------------------------------------------------
 # Input / actions
 # --------------------------------------------------------------------------
 
@@ -544,6 +1353,34 @@ def perform_action(action: str) -> None:
         subprocess.Popen(["shutdown", "/a"], close_fds=True)
     else:
         raise ValueError("action is not allowed")
+
+
+_ACTION_DETAILS = {
+    "click": "Клик", "doubleclick": "Двойной клик", "rightclick": "Правый клик", "middleclick": "Средняя кнопка",
+    "mousedown": "Кнопка мыши нажата", "mouseup": "Кнопка мыши отпущена", "scrollup": "Прокрутка вверх",
+    "scrolldown": "Прокрутка вниз", "volumeup": "Громче", "volumedown": "Тише", "volumemute": "Звук выключен",
+    "playpause": "Пауза / пуск", "nexttrack": "Следующий трек", "prevtrack": "Предыдущий трек", "stop": "Стоп",
+    "lock": "Экран заблокирован", "sleep": "Перевод в спящий режим", "hibernate": "Перевод в гибернацию",
+    "shutdown": f"Выключение через {SHUTDOWN_DELAY} с", "restart": f"Перезагрузка через {SHUTDOWN_DELAY} с",
+    "cancel_shutdown": "Выключение отменено",
+}
+
+
+def run_action(action: str) -> str:
+    """Run an allow-listed action (incl. unlock / screensaver / keep-awake) and return a human-readable result."""
+    value = str(action).lower().strip()
+    if value == "unlock":
+        return do_unlock()
+    if value == "screensaver_off":
+        return set_screensaver(False)
+    if value == "screensaver_on":
+        return set_screensaver(True)
+    if value == "keep_awake_on":
+        return set_keep_awake(True)
+    if value == "keep_awake_off":
+        return set_keep_awake(False)
+    perform_action(value)
+    return _ACTION_DETAILS.get(value, value)
 
 
 # --------------------------------------------------------------------------
@@ -723,6 +1560,7 @@ class Handler(BaseHTTPRequestHandler):
                     "hostname": SERVER_NAME,
                     "fingerprint": FINGERPRINT_SHORT,
                     "time": int(now()),
+                    "boot": BOOT_SERVER,
                 })
             if parsed.path == "/":
                 return self.send_json(200, {
@@ -736,8 +1574,15 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True, "name": APP_NAME, "version": VERSION, "hostname": SERVER_NAME,
                     "tls": bool(USE_TLS and FINGERPRINT_SHORT), "fingerprint": FINGERPRINT_SHORT,
                     "upload_dir": str(UPLOAD_DIR), "max_upload_mb": MAX_UPLOAD // (1024 * 1024),
-                    "shutdown_delay": SHUTDOWN_DELAY,
+                    "shutdown_delay": SHUTDOWN_DELAY, "boot": BOOT_SERVER,
                 })
+            if parsed.path == "/api/status":
+                return self.send_json(200, {
+                    "ok": True, "status": live_status(), "activity": recent_activity(),
+                    "version": VERSION, "hostname": SERVER_NAME,
+                })
+            if parsed.path == "/api/power":
+                return self.send_json(200, {"ok": True, "power": power_state()})
             if parsed.path == "/api/stats":
                 return self.send_json(200, {"ok": True, "stats": system_stats()})
             if parsed.path == "/api/clipboard":
@@ -844,15 +1689,53 @@ class Handler(BaseHTTPRequestHandler):
                 if len(text) > 4000:
                     return self.fail(413, "Текст слишком длинный")
                 paste_text(text)
-                return self.send_json(200, {"ok": True})
+                note_activity("Введён текст (" + str(len(text)) + " симв.)")
+                return self.send_json(200, {"ok": True, "detail": "Текст введён"})
             if parsed.path == "/api/key":
                 body = json_body(self)
-                perform_key(str(body.get("key", "")))
-                return self.send_json(200, {"ok": True})
+                raw_key = str(body.get("key", ""))
+                perform_key(raw_key)
+                note_activity("Клавиша: " + raw_key.lower())
+                return self.send_json(200, {"ok": True, "detail": "Клавиша " + raw_key.lower()})
             if parsed.path == "/api/action":
                 body = json_body(self)
-                perform_action(str(body.get("action", "")))
-                return self.send_json(200, {"ok": True})
+                raw_action = str(body.get("action", ""))
+                try:
+                    detail = run_action(raw_action)
+                except Exception as exc:
+                    note_activity(f"{raw_action}: {exc}", ok=False)
+                    raise
+                note_activity(detail or raw_action)
+                return self.send_json(200, {"ok": True, "detail": detail})
+            if parsed.path == "/api/windows_password":
+                body = json_body(self)
+                password = str(body.get("password", ""))
+                if len(password) > 256:
+                    return self.fail(400, "Слишком длинный пароль")
+                if password:
+                    CFG["win_password_dpapi"] = protect_secret(password)
+                else:
+                    CFG.pop("win_password_dpapi", None)
+                _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+                agent = agent_call("POST", "/password", {"password": password}, timeout=4.0)
+                detail = "Пароль Windows сохранён" if password else "Пароль Windows удалён"
+                if agent is None and password:
+                    detail += " (агент разблокировки не запущен — разблокировка с экрана входа недоступна)"
+                note_activity(detail)
+                return self.send_json(200, {
+                    "ok": True, "detail": detail, "win_password_set": bool(password),
+                    "agent": agent is not None,
+                })
+            if parsed.path == "/api/autologon":
+                body = json_body(self)
+                enabled = bool(body.get("enabled"))
+                result = agent_call("POST", "/autologon", {"enabled": enabled}, timeout=6.0)
+                if result is None:
+                    return self.fail(400, "Агент разблокировки не запущен. Запустите на ПК INSTALL-UNLOCK-AGENT.bat от имени администратора.")
+                if not result.get("ok"):
+                    return self.fail(400, str(result.get("error") or "Не удалось изменить автовход"))
+                note_activity(str(result.get("detail") or "Автовход Windows"))
+                return self.send_json(200, result)
             if parsed.path == "/api/clipboard":
                 body = json_body(self, 256 * 1024)
                 text = str(body.get("text", ""))
@@ -1184,10 +2067,20 @@ def write_info_file(scheme: str) -> str:
 
 def main() -> None:
     global CFG, PIN
+    if AGENT_MODE:
+        run_unlock_agent()
+        return
+    if TYPE_PASSWORD_MODE:
+        run_type_password()
+        return
     parser = argparse.ArgumentParser(description=f"{APP_NAME} server {VERSION}")
     parser.add_argument("--reset-pairings", action="store_true", help="Забыть все сопряжённые устройства")
     parser.add_argument("--new-pin", action="store_true", help="Сгенерировать новый PIN")
     parser.add_argument("--no-tls", action="store_true", help="Запустить без HTTPS (не рекомендуется)")
+    parser.add_argument("--unlock-agent", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--boot-server", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--type-password", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--config-dir", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if args.new_pin:
@@ -1203,7 +2096,7 @@ def main() -> None:
         return
 
     CFG["pin"] = PIN
-    if not CONFIG_FILE.exists() or args.new_pin:
+    if (not CONFIG_FILE.exists() or args.new_pin) and not BOOT_SERVER:
         _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
     _load_paired()
 
@@ -1213,22 +2106,38 @@ def main() -> None:
         print("ВНИМАНИЕ: HTTPS недоступен, сервер работает по незашифрованному HTTP.")
         print("Установите зависимости: INSTALL.bat (нужен пакет cryptography).")
 
-    server = Server((BIND, PORT), Handler, ssl_context)
+    server = None
+    for attempt in range(30):
+        try:
+            server = Server((BIND, PORT), Handler, ssl_context)
+            break
+        except OSError:
+            if attempt == 0:
+                print(f"Порт {PORT} занят, ожидание освобождения…", flush=True)
+            time.sleep(1.0)
+    if server is None:
+        raise SystemExit(f"Не удалось занять порт {PORT}")
+    if BOOT_SERVER:
+        threading.Thread(target=_boot_watch, args=(threading.Event(),), daemon=True).start()
     if RELAY_HOST:
         RelayTunnel(RELAY_LOCAL_HOST or RELAY_HOST, RELAY_PORT, RELAY_ROOM, RELAY_SECRET, PORT, RELAY_INSECURE).start()
         print(f"Встроенный туннель: релей {RELAY_HOST}:{RELAY_PORT}, комната {RELAY_ROOM}", flush=True)
-    try:
-        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
-    except OSError:
-        pass
+    if not BOOT_SERVER:
+        try:
+            _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+        except OSError:
+            pass
     if psutil is not None:
         try:
             psutil.cpu_percent(interval=None)  # prime the counter
         except Exception:
             pass
-    text = write_info_file(scheme)
-    print("\n" + text)
-    print(f"Подробности также сохранены в: {INFO_FILE}\n")
+    if BOOT_SERVER:
+        print(f"{APP_NAME} {VERSION}: сервер экрана входа Windows запущен (сессия SYSTEM)", flush=True)
+    else:
+        text = write_info_file(scheme)
+        print("\n" + text)
+        print(f"Подробности также сохранены в: {INFO_FILE}\n")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
