@@ -1,3 +1,7 @@
+print("This legacy remote-control server is disabled.")
+print("Use RustDesk over Tailscale. See README.md for setup.")
+raise SystemExit(1)
+
 from flask import Flask, request, jsonify, send_from_directory, abort
 import pyautogui, socket, secrets, os, threading, time, subprocess
 from pathlib import Path

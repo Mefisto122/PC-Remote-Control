@@ -1,0 +1,8 @@
+{
+  "listen_ip": "100.90.12.34",
+  "allowed_source_ip": "100.90.12.35",
+  "target_mac": "AA:BB:CC:DD:EE:FF",
+  "broadcast_ip": "192.168.1.255",
+  "listen_port": 4009,
+  "wake_port": 9
+}

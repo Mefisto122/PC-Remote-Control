@@ -1,4 +1,4 @@
-name: Build PC Remote Control APK
+name: Build PC Remote Control packages
 
 on:
   workflow_dispatch:
@@ -7,12 +7,16 @@ on:
       - main
     paths:
       - 'android/**'
+      - 'windows/**'
+      - 'README.md'
       - '.github/workflows/build-apk.yml'
   pull_request:
     branches:
       - main
     paths:
       - 'android/**'
+      - 'windows/**'
+      - 'README.md'
       - '.github/workflows/build-apk.yml'
 
 jobs:
@@ -46,9 +50,45 @@ jobs:
         working-directory: android
         run: gradle --no-daemon assembleDebug
 
+      - name: Test Wake-on-LAN relay
+        run: python -m unittest discover windows -p "test_*.py"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: PC-Remote-Control-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Package safe Windows setup
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          files = [
+              "INSTALL.bat",
+              "START.bat",
+              "START-WOL-RELAY.bat",
+              "README.md",
+              "wol_relay.py",
+              "wol_relay_config.example.json",
+          ]
+          output = Path("dist/PC-Remote-Control-Windows-Setup.zip")
+          output.parent.mkdir(parents=True, exist_ok=True)
+          with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+              for name in files:
+                  path = Path("windows") / name
+                  if not path.is_file():
+                      raise FileNotFoundError(path)
+                  archive.write(path, arcname=name)
+          PY
+
+      - name: Upload Windows setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: PC-Remote-Control-Windows-Setup
+          path: dist/PC-Remote-Control-Windows-Setup.zip
+          if-no-files-found: error
+          retention-days: 30
