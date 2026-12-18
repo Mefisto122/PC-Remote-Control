@@ -1381,7 +1381,10 @@ public class MainActivity extends Activity {
         contentBox.addView(screenView, lp);
 
         final GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onSingleTapUp(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "left", 1); return true; }
+            // Returning true in onDown is required: otherwise the detector never receives
+            // ACTION_UP and the queued long-press fires on every tap (right click).
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onSingleTapConfirmed(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "left", 1); return true; }
             @Override public boolean onDoubleTap(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "left", 2); return true; }
             @Override public void onLongPress(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "right", 1); }
         });
@@ -1393,7 +1396,7 @@ public class MainActivity extends Activity {
         ui.addWeighted(actions, refresh, 1f);
         contentBox.addView(actions);
 
-        TextView hint = ui.caption("Нажмите на экран — клик в эту точку · долгое нажатие — правый клик · двойное нажатие — двойной клик. Кадры обновляются автоматически.");
+        TextView hint = ui.caption("Нажмите на экран — левый клик в эту точку · двойное нажатие — двойной клик · долгое нажатие — правый клик. Кадры обновляются автоматически.");
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), 0);
         contentBox.addView(hint);
