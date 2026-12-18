@@ -634,11 +634,12 @@ def _windows_locked() -> bool | None:
     try:
         if psutil is not None:
             own_session = _session_id_of_current_process()
+            target_session = own_session if own_session not in (None, 0) else _console_session_id()
             for proc in psutil.process_iter(["name"]):
                 try:
                     name = (proc.info.get("name") or "").lower()
                     if name == "logonui.exe":
-                        if own_session is None or proc.session_id() == own_session:
+                        if target_session is None or proc.session_id() == target_session:
                             return True
                 except Exception:
                     continue
@@ -947,7 +948,7 @@ def do_unlock() -> str:
         return "ПК не заблокирован — экран уже активен"
     if BOOT_SERVER:
         return type_password_on_desktop(read_unlock_password() or "")
-    result = agent_call("POST", "/unlock", {})
+    result = agent_call("POST", "/unlock", {}, timeout=15.0)
     if result is None:
         raise RuntimeError(
             "Агент разблокировки не запущен. Запустите на ПК INSTALL-UNLOCK-AGENT.bat от имени администратора (один раз)."
