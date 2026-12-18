@@ -27,32 +27,22 @@ jobs:
     name: Build Android APK
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android platform
-        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Build debug APK
+      - name: Build APK
         working-directory: android
         run: gradle --no-daemon assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: PC-Remote-Control-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -63,41 +53,30 @@ jobs:
     name: Build Windows EXE
     runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: Install Windows dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r windows/requirements.txt pyinstaller==6.11.1
-
-      - name: Build standalone EXE
-        run: |
-          python -m PyInstaller --noconfirm --clean --onefile --name PC-Remote-Control windows/server.py
-
-      - name: Create Windows package
+      - name: Build EXE
+        run: python -m PyInstaller --noconfirm --clean --onefile --name PC-Remote-Control windows/server.py
+      - name: Create package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/PC-Remote-Control-Windows | Out-Null
           Copy-Item dist/PC-Remote-Control.exe dist/PC-Remote-Control-Windows/PC-Remote-Control.exe
           Copy-Item windows/INSTALL.bat, windows/START.bat, windows/README.md, windows/requirements.txt dist/PC-Remote-Control-Windows/
           Compress-Archive -Path dist/PC-Remote-Control-Windows -DestinationPath dist/PC-Remote-Control-Windows.zip -Force
-
-      - name: Upload EXE
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: PC-Remote-Control-EXE
           path: dist/PC-Remote-Control.exe
           if-no-files-found: error
           retention-days: 30
-
-      - name: Upload Windows package
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: PC-Remote-Control-Windows-Package
           path: dist/PC-Remote-Control-Windows.zip

@@ -1,2 +1,2 @@
-# The retired remote-control server has no dependencies.
-# The optional Wake-on-LAN relay uses only the Python standard library.
+pyautogui==0.9.54
+pyperclip==1.9.0
