@@ -138,6 +138,9 @@ def main() -> int:
     status, rejected = call(base, "POST", "/api/action", {"action": "exec"}, token=token)
     check("disallowed action rejected", status == 400 and rejected.get("ok") is False, f"{status} {rejected}")
 
+    status, rejected = call(base, "POST", "/api/open", {"app": "cmd.exe"}, token=token)
+    check("disallowed app rejected", status == 400 and rejected.get("ok") is False, f"{status} {rejected}")
+
     status, refreshed = call(base, "POST", "/api/refresh", {"device_id": "smoke-test", "device_token": device_token})
     check("refresh", status == 200 and "token" in refreshed and "device_token" in refreshed, f"{status} {refreshed}")
 

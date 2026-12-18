@@ -12,18 +12,24 @@ import java.util.regex.Pattern;
  */
 public class VoiceCommands {
     public static class Command {
-        public final String kind;     // action | key | type | tab | status | clip_get | clip_send | unknown
-        public final String value;    // action name / key / text / tab index
+        public final String kind;     // action | key | type | tab | status | clip_get | clip_send | app | say | chat | time | settings | unknown
+        public final String value;    // action name / key / text / tab index / app id
         public final String label;    // human readable description in Russian
         public final boolean dangerous;
         public final int repeat;
+        public final String query;    // search query for app kinds
 
         public Command(String kind, String value, String label, boolean dangerous, int repeat) {
+            this(kind, value, label, dangerous, repeat, "");
+        }
+
+        public Command(String kind, String value, String label, boolean dangerous, int repeat, String query) {
             this.kind = kind;
             this.value = value;
             this.label = label;
             this.dangerous = dangerous;
             this.repeat = Math.max(1, repeat);
+            this.query = query == null ? "" : query;
         }
 
         public static Command unknown() { return new Command("unknown", "", "Команда не распознана", false, 1); }
@@ -115,6 +121,63 @@ public class VoiceCommands {
         if (typeMatcher.matches()) {
             String text = typeMatcher.group(2).trim();
             if (!text.isEmpty()) return new Command("type", text, "Написать: " + text, false, 1);
+        }
+
+        // Assistant: time, small talk, "say ..."
+        if (t.contains("который час") || t.contains("сколько времени") || t.contains("сколько время")) {
+            return new Command("time", "", "Который час", false, 1);
+        }
+        if (t.matches("^(привет|здравствуй|здравствуйте|хай|доброе утро|добрый день|добрый вечер).*")) {
+            return new Command("chat", "Привет! Чем помочь?", "Приветствие", false, 1);
+        }
+        if (t.matches("^(спасибо|благодарю|спс).*")) {
+            return new Command("chat", "Пожалуйста! Обращайся.", "Ответ на благодарность", false, 1);
+        }
+        if (t.contains("как тебя зовут") || t.contains("кто ты") || t.contains("как твое имя")) {
+            return new Command("chat", "Я голосовой помощник PC Remote Control. Управляю твоим компьютером.", "Знакомство", false, 1);
+        }
+        Matcher sayMatcher = Pattern.compile("^скажи\\s+(.+)$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL).matcher(original);
+        if (sayMatcher.matches()) {
+            String text = sayMatcher.group(1).trim();
+            return new Command("say", text, "Сказать: " + text, false, 1);
+        }
+
+        // Allow-listed apps and web search ("Jarvis"-style requests)
+        Matcher ytMatcher = Pattern.compile("(?:на\\s+)?(?:ютубе|ютуб|youtube)\\s+(.+)$").matcher(t);
+        if (ytMatcher.find() && (t.contains("найди") || t.contains("включи") || t.contains("поставь")
+                || t.contains("поищи") || t.contains("покажи") || t.contains("поиск"))) {
+            String q = ytMatcher.group(1).replaceFirst("^(песню|видео|клип|трек|музыку|канал)\\s+", "").trim();
+            if (!q.isEmpty()) return new Command("app", "youtube_search", "Найти на YouTube: " + q, false, 1, q);
+        }
+        Matcher searchMatcher = Pattern.compile("^(?:загугли|найди в (?:гугле|интернете|яндексе|сети)|поищи в (?:гугле|интернете|яндексе|сети)|поищи)\\s+(.+)$").matcher(t);
+        if (searchMatcher.matches()) {
+            String q = searchMatcher.group(1).trim();
+            if (!q.isEmpty()) return new Command("app", "web_search", "Найти в интернете: " + q, false, 1, q);
+        }
+        if (t.contains("яндекс музыка") || t.contains("яндекс музык") || t.contains("yandex music")
+                || ((t.contains("включи") || t.contains("поставь") || t.contains("запусти") || t.contains("открой")) && t.contains("музык"))) {
+            return new Command("app", "yandex_music", "Включить Яндекс Музыку", false, 1);
+        }
+        if ((t.contains("открой") || t.contains("запусти") || t.contains("включи")) && t.contains("ютуб")) {
+            return new Command("app", "youtube", "Открыть YouTube", false, 1);
+        }
+        if ((t.contains("открой") || t.contains("запусти") || t.contains("включи")) && (t.contains("телеграм") || t.contains("telegram"))) {
+            return new Command("app", "telegram", "Открыть Telegram", false, 1);
+        }
+        if ((t.contains("открой") || t.contains("запусти") || t.contains("включи")) && t.contains("браузер")) {
+            return new Command("app", "browser", "Открыть браузер", false, 1);
+        }
+        if ((t.contains("открой") || t.contains("запусти")) && t.contains("калькулятор")) {
+            return new Command("app", "calculator", "Открыть калькулятор", false, 1);
+        }
+        if ((t.contains("открой") || t.contains("запусти")) && t.contains("блокнот")) {
+            return new Command("app", "notepad", "Открыть блокнот", false, 1);
+        }
+        if (t.contains("параметры windows") || t.contains("настройки windows") || t.contains("параметры компьютера")) {
+            return new Command("app", "settings", "Открыть параметры Windows", false, 1);
+        }
+        if (t.matches("^(открой|покажи) настройки$")) {
+            return new Command("settings", "", "Открыть настройки приложения", false, 1);
         }
 
         // Power and lock
@@ -221,6 +284,8 @@ public class VoiceCommands {
     /** Examples shown in the voice tab. */
     public static List<String> examples() {
         List<String> list = new ArrayList<>();
+        list.add("Включи Яндекс Музыку");
+        list.add("Который час");
         list.add("Громче");
         list.add("Тише");
         list.add("Пауза");

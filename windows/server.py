@@ -39,11 +39,12 @@ import tempfile
 import threading
 import time
 import urllib.request
+import webbrowser
 from collections import defaultdict, deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, unquote, urlparse
 
 try:
     import ctypes.wintypes as wintypes
@@ -72,7 +73,7 @@ except ImportError:  # pragma: no cover
     ImageGrab = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "3.3.0"
+VERSION = "3.3.1"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -1384,6 +1385,91 @@ def run_action(action: str) -> str:
     return _ACTION_DETAILS.get(value, value)
 
 
+# ---- allow-listed apps / sites (voice assistant) ---------------------------
+
+APP_WHITELIST = {
+    "yandex_music": {
+        "title": "Яндекс Музыка",
+        "names": ["яндекс музыка", "yandex music", "yandexmusic"],
+        "paths": [
+            r"%LOCALAPPDATA%\Programs\YandexMusic\Яндекс Музыка.exe",
+            r"%LOCALAPPDATA%\Programs\YandexMusic\Yandex Music.exe",
+            r"%LOCALAPPDATA%\Programs\Yandex Music\Яндекс Музыка.exe",
+            r"%PROGRAMFILES%\YandexMusic\Яндекс Музыка.exe",
+        ],
+        "url": "https://music.yandex.ru",
+    },
+    "telegram": {
+        "title": "Telegram",
+        "names": ["telegram", "телеграм"],
+        "paths": [r"%APPDATA%\Telegram Desktop\Telegram.exe"],
+        "url": "https://web.telegram.org",
+    },
+    "browser": {"title": "Браузер", "url": "https://ya.ru"},
+    "youtube": {"title": "YouTube", "url": "https://www.youtube.com"},
+    "youtube_search": {"title": "Поиск на YouTube", "url": "https://www.youtube.com/results?search_query={q}"},
+    "web_search": {"title": "Поиск в интернете", "url": "https://ya.ru/search/?text={q}"},
+    "calculator": {"title": "Калькулятор", "exe": "calc.exe"},
+    "notepad": {"title": "Блокнот", "exe": "notepad.exe"},
+    "settings": {"title": "Параметры Windows", "uri": "ms-settings:"},
+}
+
+
+def _start_menu_shortcut(names: list[str]) -> str | None:
+    roots = [
+        Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
+        Path(os.environ.get("PROGRAMDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
+        Path(os.environ.get("USERPROFILE", "")) / "Desktop",
+        Path(os.environ.get("PUBLIC", "")) / "Desktop",
+    ]
+    for root in roots:
+        try:
+            for lnk in root.rglob("*.lnk"):
+                stem = lnk.stem.lower()
+                if any(name in stem for name in names):
+                    return str(lnk)
+        except OSError:
+            continue
+    return None
+
+
+def open_app(app: str, query: str = "") -> str:
+    """Launch an app or site from the fixed allow-list (never arbitrary commands)."""
+    _require_windows()
+    key = str(app).lower().strip()
+    spec = APP_WHITELIST.get(key)
+    if spec is None:
+        raise ValueError("app is not allowed")
+    title = spec["title"]
+    for candidate in spec.get("paths", []):
+        path = Path(os.path.expandvars(candidate))
+        if path.is_file():
+            os.startfile(str(path))  # noqa: S606 - allow-listed path
+            return f"Запускаю: {title}"
+    names = spec.get("names", [])
+    if names:
+        lnk = _start_menu_shortcut(names)
+        if lnk:
+            os.startfile(lnk)  # noqa: S606 - shortcut found by allow-listed name
+            return f"Запускаю: {title}"
+    if spec.get("exe"):
+        subprocess.Popen([spec["exe"]], close_fds=True)
+        return f"Запускаю: {title}"
+    if spec.get("uri"):
+        os.startfile(spec["uri"])  # noqa: S606 - fixed ms-settings URI
+        return f"Открываю: {title}"
+    url = str(spec.get("url", ""))
+    if url:
+        clean_query = re.sub(r"[\x00-\x1f\x7f]", "", str(query or ""))[:200].strip()
+        is_search = "{q}" in url
+        url = url.replace("{q}", quote_plus(clean_query))
+        webbrowser.open(url)
+        if is_search and clean_query:
+            return f"Ищу: {clean_query}"
+        return f"Открываю: {title}"
+    raise RuntimeError(f"Не найдено приложение: {title}. Установите его или запустите вручную.")
+
+
 # --------------------------------------------------------------------------
 # Files, clipboard, stats
 # --------------------------------------------------------------------------
@@ -1707,6 +1793,17 @@ class Handler(BaseHTTPRequestHandler):
                     note_activity(f"{raw_action}: {exc}", ok=False)
                     raise
                 note_activity(detail or raw_action)
+                return self.send_json(200, {"ok": True, "detail": detail})
+            if parsed.path == "/api/open":
+                body = json_body(self)
+                app_id = str(body.get("app", ""))
+                query = str(body.get("query", ""))
+                try:
+                    detail = open_app(app_id, query)
+                except Exception as exc:
+                    note_activity(f"Открыть {app_id}: {exc}", ok=False)
+                    raise
+                note_activity(detail)
                 return self.send_json(200, {"ok": True, "detail": detail})
             if parsed.path == "/api/windows_password":
                 body = json_body(self)

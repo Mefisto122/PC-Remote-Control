@@ -34,6 +34,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -82,6 +83,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class MainActivity extends Activity {
     private static final int PICK_FILE = 41;
     private static final int REQUEST_MIC = 42;
+    private static final int VOICE_DIALOG = 43;
     private static final int SCREEN_DEVICES = 0;
     private static final int SCREEN_CONNECT = 1;
     private static final int SCREEN_CONTROL = 2;
@@ -182,6 +184,9 @@ public class MainActivity extends Activity {
     private Switch voiceSpeakSwitch;
     private boolean autoRestartVoice = false;
     private boolean updatingSwitches = false;
+    private long voiceStartedAt = 0;
+    private int voiceFastFailures = 0;
+    private boolean resumeVoiceAfterDialog = false;
     private final Runnable voiceRestart = new Runnable() {
         @Override public void run() {
             if (screen == SCREEN_CONTROL && currentTab == 7 && voice != null && !destroyed) startVoice();
@@ -984,7 +989,9 @@ public class MainActivity extends Activity {
         });
         if (speakNextResult) {
             speakNextResult = false;
-            speakReply(line);
+            String speech = detail != null && !detail.isEmpty() ? detail : (label == null ? "Готово" : label);
+            if (speech.equalsIgnoreCase("Клик")) speech = "Кликнула";
+            speakReply(speech);
         }
     }
 
@@ -1000,7 +1007,7 @@ public class MainActivity extends Activity {
         });
         if (speakNextResult) {
             speakNextResult = false;
-            speakReply("Ошибка. " + msg);
+            speakReply("Не получилось. " + msg);
         }
     }
 
@@ -1444,6 +1451,7 @@ public class MainActivity extends Activity {
             voice = new VoiceController(this, new VoiceController.Listener() {
                 @Override public void onListening(boolean listening) {
                     voiceListening = listening;
+                    if (listening) voiceStartedAt = SystemClock.elapsedRealtime();
                     if (voiceStateView != null) {
                         voiceStateView.setText(listening ? "Слушаю…" : "Обработка…");
                         voiceStateView.setTextColor(listening ? ui.accent() : ui.muted());
@@ -1459,11 +1467,8 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onResult(String text, List<String> alternatives) {
+                    voiceFastFailures = 0;
                     if (text == null || text.trim().isEmpty()) {
-                        if (voiceStateView != null) {
-                            voiceStateView.setText("Не расслышала. Повторите.");
-                            voiceStateView.setTextColor(ui.warning());
-                        }
                         scheduleVoiceRestart();
                         return;
                     }
@@ -1477,8 +1482,30 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onError(String message, boolean recoverable) {
+                    long elapsed = voiceStartedAt > 0 ? SystemClock.elapsedRealtime() - voiceStartedAt : 99999;
+                    boolean quietError = message == null || message.isEmpty();
+                    boolean fastFailure = elapsed < 1300 && (quietError || message.startsWith("Не расслышала"));
+                    if (fastFailure) {
+                        voiceFastFailures++;
+                        if (voiceFastFailures >= 2) {
+                            voiceFastFailures = 0;
+                            if (voiceStateView != null) {
+                                voiceStateView.setText("Встроенное распознавание не отвечает — открываю системный ввод…");
+                                voiceStateView.setTextColor(ui.warning());
+                            }
+                            launchSystemVoiceDialog();
+                            return;
+                        }
+                        if (voiceStateView != null) {
+                            voiceStateView.setText("Слушаю…");
+                            voiceStateView.setTextColor(ui.accent());
+                        }
+                        if (recoverable) scheduleVoiceRestart(350);
+                        return;
+                    }
+                    if (recoverable) voiceFastFailures = 0;
                     if (voiceStateView != null) {
-                        voiceStateView.setText(message == null || message.isEmpty() ? "Слушаю…" : message);
+                        voiceStateView.setText(quietError ? "Слушаю…" : message);
                         voiceStateView.setTextColor(recoverable ? ui.warning() : ui.danger());
                     }
                     if (recoverable) scheduleVoiceRestart();
@@ -1489,9 +1516,13 @@ public class MainActivity extends Activity {
     }
 
     private void scheduleVoiceRestart() {
+        scheduleVoiceRestart(700);
+    }
+
+    private void scheduleVoiceRestart(long delayMs) {
         uiHandler.removeCallbacks(voiceRestart);
         if (autoRestartVoice && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
-            uiHandler.postDelayed(voiceRestart, 700);
+            uiHandler.postDelayed(voiceRestart, delayMs);
         }
     }
 
@@ -1500,8 +1531,57 @@ public class MainActivity extends Activity {
             autoRestartVoice = false;
             stopVoice();
         } else {
+            voiceFastFailures = 0;
             startVoice();
         }
+    }
+
+    /** Opens the system speech input dialog (Google voice input) — reliable on Samsung. */
+    private void launchSystemVoiceDialog() {
+        uiHandler.removeCallbacks(voiceRestart);
+        if (voice != null) voice.stop();
+        resumeVoiceAfterDialog = prefs.getBoolean("voice_continuous", false) && autoRestartVoice;
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU");
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU");
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажите команду для ПК");
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+            startActivityForResult(intent, VOICE_DIALOG);
+        } catch (Exception e) {
+            resumeVoiceAfterDialog = false;
+            if (voiceStateView != null) {
+                voiceStateView.setText("Системный голосовой ввод недоступен на устройстве");
+                voiceStateView.setTextColor(ui.danger());
+            }
+        }
+    }
+
+    private void onSystemVoiceResult(Intent data) {
+        String text = "";
+        if (data != null) {
+            ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (list != null && !list.isEmpty()) text = list.get(0);
+        }
+        if (text == null || text.trim().isEmpty()) {
+            if (voiceStateView != null) {
+                voiceStateView.setText("Ничего не распознано. Нажмите микрофон и попробуйте снова.");
+                voiceStateView.setTextColor(ui.warning());
+            }
+        } else {
+            if (voicePhraseView != null) voicePhraseView.setText("«" + text + "»");
+            if (voiceStateView != null) {
+                voiceStateView.setText("Команда распознана (системный ввод)");
+                voiceStateView.setTextColor(ui.muted());
+            }
+            handleVoiceCommand(text, true);
+        }
+        if (resumeVoiceAfterDialog && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+            autoRestartVoice = true;
+            scheduleVoiceRestart(900);
+        }
+        resumeVoiceAfterDialog = false;
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
@@ -1514,30 +1594,38 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void initTts() {
+        if (tts != null) return;
+        tts = new TextToSpeech(this, status -> {
+            ttsReady = status == TextToSpeech.SUCCESS;
+            if (ttsReady) {
+                try {
+                    int result = tts.setLanguage(new Locale("ru", "RU"));
+                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts.setLanguage(Locale.getDefault());
+                    }
+                    tts.setSpeechRate(1.05f);
+                    tts.setPitch(1.0f);
+                } catch (Exception ignored) { }
+                if (!pendingSpeech.isEmpty()) {
+                    String toSay = pendingSpeech;
+                    pendingSpeech = "";
+                    try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
+                }
+            }
+        });
+    }
+
     private void speakReply(String text) {
         if (text == null || text.isEmpty()) return;
         if (!prefs.getBoolean("voice_speak", true)) return;
-        if (tts == null) {
-            pendingSpeech = text;
-            tts = new TextToSpeech(this, status -> {
-                ttsReady = status == TextToSpeech.SUCCESS;
-                if (ttsReady) {
-                    try {
-                        tts.setLanguage(new Locale("ru", "RU"));
-                        tts.setSpeechRate(1.05f);
-                    } catch (Exception ignored) { }
-                    if (!pendingSpeech.isEmpty()) {
-                        String toSay = pendingSpeech;
-                        pendingSpeech = "";
-                        try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
-                    }
-                }
-            });
+        String toSay = text.endsWith(".") || text.endsWith("!") || text.endsWith("?") ? text : text + ".";
+        if (tts == null) initTts();
+        if (!ttsReady) {
+            pendingSpeech = toSay;
             return;
         }
-        if (ttsReady) {
-            try { tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
-        }
+        try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
     }
 
     private void handleVoiceCommand(final String text, final boolean fromVoice) {
@@ -1588,8 +1676,43 @@ public class MainActivity extends Activity {
                 speakNextResult = fromVoice;
                 sendAndroidClipboard();
                 break;
+            case "app":
+                speakNextResult = fromVoice;
+                openApp(cmd.value, cmd.label, cmd.query);
+                break;
+            case "say":
+                if (voiceResultView != null) {
+                    voiceResultView.setText("Говорю: " + cmd.value);
+                    voiceResultView.setTextColor(ui.text());
+                }
+                speakReply(cmd.value);
+                break;
+            case "chat":
+                if (voiceResultView != null) {
+                    voiceResultView.setText(cmd.value);
+                    voiceResultView.setTextColor(ui.text());
+                }
+                speakReply(cmd.value);
+                break;
+            case "time": {
+                java.util.Calendar now = java.util.Calendar.getInstance();
+                int hour = now.get(java.util.Calendar.HOUR_OF_DAY);
+                int minute = now.get(java.util.Calendar.MINUTE);
+                String hourWord = hour % 10 == 1 && hour % 100 != 11 ? "час"
+                        : (hour % 10 >= 2 && hour % 10 <= 4 && (hour % 100 < 12 || hour % 100 > 14) ? "часа" : "часов");
+                String timeText = "Сейчас " + hour + " " + hourWord + " " + minute + " минут";
+                if (voiceResultView != null) {
+                    voiceResultView.setText(timeText);
+                    voiceResultView.setTextColor(ui.text());
+                }
+                speakReply(timeText);
+                break;
+            }
+            case "settings":
+                showSettings();
+                break;
             default:
-                String hint = "Не поняла команду. Попробуйте: «громче», «тише», «пауза», «заблокируй компьютер», «сверни все окна», «напиши привет».";
+                String hint = "Не поняла команду. Попробуйте: «включи Яндекс Музыку», «громче», «пауза», «заблокируй компьютер», «сверни все окна», «напиши привет».";
                 if (voiceResultView != null) {
                     voiceResultView.setText("«" + text + "» → " + hint);
                     voiceResultView.setTextColor(ui.warning());
@@ -1602,6 +1725,19 @@ public class MainActivity extends Activity {
     private void executeVoiceAction(VoiceCommands.Command cmd, boolean fromVoice) {
         speakNextResult = fromVoice;
         for (int i = 0; i < cmd.repeat; i++) action(cmd.value);
+    }
+
+    private void openApp(final String appId, final String label, final String query) {
+        io.execute(() -> {
+            try {
+                JSONObject body = new JSONObject().put("app", appId);
+                if (query != null && !query.isEmpty()) body.put("query", query);
+                JSONObject result = callPost("/api/open", body);
+                reportOk(label, result == null ? "" : result.optString("detail", ""));
+            } catch (Exception e) {
+                reportError(label, e);
+            }
+        });
     }
 
     private void showVoiceStatus(final boolean fromVoice) {
@@ -1692,6 +1828,9 @@ public class MainActivity extends Activity {
         TextView listenBtn = ui.primary("Слушать / Стоп", R.drawable.ic_mic);
         listenBtn.setOnClickListener(v -> toggleVoice());
         micCard.addView(listenBtn);
+        TextView systemBtn = ui.secondary("Системный голосовой ввод", R.drawable.ic_mic);
+        systemBtn.setOnClickListener(v -> launchSystemVoiceDialog());
+        micCard.addView(systemBtn);
         contentBox.addView(micCard);
 
         LinearLayout opts = ui.card();
@@ -1729,7 +1868,10 @@ public class MainActivity extends Activity {
 
         contentBox.addView(ui.section("Что можно сказать"));
         LinearLayout help = ui.card();
-        help.addView(ui.text("• Громкость: «громче», «тише на три», «без звука»\n"
+        help.addView(ui.text("• Приложения: «включи Яндекс Музыку», «включи музыку», «открой Telegram», «открой калькулятор», «открой блокнот», «открой браузер», «открой ютуб», «параметры Windows»\n"
+                + "• Поиск: «найди в ютубе музыка для тренировки», «загугли погода на завтра»\n"
+                + "• Помощник: «который час», «скажи доброе утро», «привет», «спасибо», «как тебя зовут»\n"
+                + "• Громкость: «громче», «тише на три», «без звука»\n"
                 + "• Медиа: «пауза», «следующий трек», «предыдущий трек», «стоп»\n"
                 + "• Питание: «заблокируй компьютер», «разблокируй», «спящий режим», «перезагрузи компьютер», «выключи компьютер», «отмени выключение»\n"
                 + "• Окна: «сверни все окна», «переключи окно», «закрой окно», «открой проводник», «диспетчер задач»\n"
@@ -1740,6 +1882,7 @@ public class MainActivity extends Activity {
         contentBox.addView(help);
 
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
+        if (prefs.getBoolean("voice_speak", true)) initTts();
     }
 
     // -- Mouse tab ------------------------------------------------------
@@ -2040,6 +2183,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == VOICE_DIALOG) {
+            if (resultCode == RESULT_OK) onSystemVoiceResult(data);
+            else if (resumeVoiceAfterDialog && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+                autoRestartVoice = true;
+                scheduleVoiceRestart(900);
+            }
+            resumeVoiceAfterDialog = false;
+            return;
+        }
         if (requestCode == PICK_FILE && resultCode == RESULT_OK && data != null && data.getData() != null) upload(data.getData());
     }
 
