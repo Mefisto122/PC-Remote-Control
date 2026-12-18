@@ -89,6 +89,7 @@ DEFAULT_CONFIG = {
     "relay_port": 9443,
     "relay_room": "",
     "relay_secret": "",
+    "relay_local_host": "",
     "relay_insecure": False,
 }
 
@@ -153,6 +154,7 @@ RELAY_HOST = str(os.environ.get("PCREMOTE_RELAY_HOST", CFG.get("relay_host", "")
 RELAY_PORT = int(os.environ.get("PCREMOTE_RELAY_PORT", str(CFG.get("relay_port", 9443))))
 RELAY_ROOM = str(os.environ.get("PCREMOTE_RELAY_ROOM", CFG.get("relay_room", ""))).strip()
 RELAY_SECRET = str(os.environ.get("PCREMOTE_RELAY_SECRET", CFG.get("relay_secret", ""))).strip()
+RELAY_LOCAL_HOST = str(os.environ.get("PCREMOTE_RELAY_LOCAL", CFG.get("relay_local_host", ""))).strip()
 RELAY_INSECURE = str(os.environ.get("PCREMOTE_RELAY_INSECURE", "1" if CFG.get("relay_insecure", False) else "0")).lower() in ("1", "true", "yes")
 _relay_env = os.environ.get("PCREMOTE_RELAY", "").strip()
 if _relay_env:
@@ -177,6 +179,9 @@ if RELAY_HOST:
     CFG["relay_port"] = RELAY_PORT
     CFG["relay_room"] = RELAY_ROOM
     CFG["relay_secret"] = RELAY_SECRET
+    if not RELAY_LOCAL_HOST:
+        RELAY_LOCAL_HOST = RELAY_HOST
+    CFG["relay_local_host"] = RELAY_LOCAL_HOST
 
 try:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -1210,8 +1215,8 @@ def main() -> None:
 
     server = Server((BIND, PORT), Handler, ssl_context)
     if RELAY_HOST:
-        RelayTunnel(RELAY_HOST, RELAY_PORT, RELAY_ROOM, RELAY_SECRET, PORT, RELAY_INSECURE).start()
-        print(f"Встроенный туннель: релей {RELAY_HOST}:{RELAY_PORT}, комната {RELAY_ROOM}")
+        RelayTunnel(RELAY_LOCAL_HOST or RELAY_HOST, RELAY_PORT, RELAY_ROOM, RELAY_SECRET, PORT, RELAY_INSECURE).start()
+        print(f"Встроенный туннель: релей {RELAY_HOST}:{RELAY_PORT}, комната {RELAY_ROOM}", flush=True)
     try:
         _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
     except OSError:
