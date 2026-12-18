@@ -140,8 +140,8 @@ public class MainActivity extends Activity {
         statusRow.addView(statusDot, dotParams);
         LinearLayout statusCopy = new LinearLayout(this);
         statusCopy.setOrientation(LinearLayout.VERTICAL);
-        statusTitle = text("Защищённое подключение", 15, TEXT, true);
-        statusMessage = text("Tailscale соединит телефон и ваш ПК.", 13, MUTED, false);
+        statusTitle = text("Готов к работе в локальной сети", 15, TEXT, true);
+        statusMessage = text("WoL и проверка частного IP работают без стороннего клиента.", 13, MUTED, false);
         LinearLayout.LayoutParams msgParams = params(-1, -2);
         msgParams.topMargin = dp(4);
         statusCopy.addView(statusTitle);
@@ -152,10 +152,10 @@ public class MainActivity extends Activity {
 
         LinearLayout connectionCard = card();
         connectionCard.addView(sectionTitle(R.drawable.ic_computer, "Ваш компьютер"));
-        addLabel(connectionCard, "Tailscale IP или MagicDNS-имя");
-        hostInput = input(preferences.getString(PREF_HOST, ""), "100.x.x.x или pc.tailnet.ts.net");
+        addLabel(connectionCard, "Частный IP или имя ПК в домашней сети/VPN");
+        hostInput = input(preferences.getString(PREF_HOST, ""), "192.168.1.25, 10.0.0.5 или pc.tailnet.ts.net");
         connectionCard.addView(hostInput, fieldParams());
-        addLabel(connectionCard, "Порт RustDesk Direct IP");
+        addLabel(connectionCard, "Порт службы (RDP: 3389 · RustDesk: 21118)");
         portInput = input(preferences.getString(PREF_PORT, String.valueOf(DEFAULT_PORT)), "21118");
         portInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         connectionCard.addView(portInput, fieldParams());
@@ -167,7 +167,7 @@ public class MainActivity extends Activity {
 
         LinearLayout wakeCard = card();
         wakeCard.addView(sectionTitle(R.drawable.ic_bolt, "Удалённое включение"));
-        TextView wakeIntro = text("Для включения через интернет нужен отдельный постоянно включённый узел дома с Tailscale.", 13, MUTED, false);
+        TextView wakeIntro = text("В домашней Wi-Fi сети Magic Packet отправляется прямо с телефона. Для пробуждения через интернет нужен отдельный включённый Tailscale-узел дома.", 13, MUTED, false);
         LinearLayout.LayoutParams introParams = params(-1, -2);
         introParams.topMargin = dp(6);
         wakeCard.addView(wakeIntro, introParams);
@@ -177,7 +177,7 @@ public class MainActivity extends Activity {
         addLabel(wakeCard, "Broadcast-адрес домашней сети");
         broadcastInput = input(preferences.getString("wol_broadcast", ""), "Например, 192.168.1.255");
         wakeCard.addView(broadcastInput, fieldParams());
-        addLabel(wakeCard, "Домашний relay через Tailscale (пусто = локальная сеть)");
+        addLabel(wakeCard, "Домашний Tailscale-relay (пусто = локальная сеть)");
         relayInput = input(preferences.getString("wol_relay", ""), "Например, 100.90.12.34");
         wakeCard.addView(relayInput, fieldParams());
         addLabel(wakeCard, "Порт Magic Packet");
@@ -202,18 +202,18 @@ public class MainActivity extends Activity {
         checkButton.setOnClickListener(v -> checkAvailability());
         content.addView(checkButton, withBottomMargin());
 
-        Button connectButton = button("Скопировать адрес и открыть RustDesk", BLUE);
+        Button connectButton = button("Скопировать адрес сервиса", BLUE);
         setButtonIcon(connectButton, R.drawable.ic_remote, TEXT);
         connectButton.setOnClickListener(v -> openConnection());
         content.addView(connectButton, withBottomMargin());
 
         LinearLayout appsRow = new LinearLayout(this);
         appsRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button tailscaleButton = button("Открыть Tailscale", CARD);
+        Button tailscaleButton = button("Tailscale (опц.)", CARD);
         setButtonIcon(tailscaleButton, R.drawable.ic_shield, ACCENT);
         tailscaleButton.setOnClickListener(v -> openApp(TAILSCALE_PACKAGE,
                 "https://play.google.com/store/apps/details?id=com.tailscale.ipn"));
-        Button rustdeskButton = button("Открыть RustDesk", CARD);
+        Button rustdeskButton = button("RustDesk (опц.)", CARD);
         setButtonIcon(rustdeskButton, R.drawable.ic_computer, TEXT);
         rustdeskButton.setOnClickListener(v -> openApp(RUSTDESK_PACKAGE, "https://rustdesk.com/download/"));
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(50), 1);
@@ -226,10 +226,10 @@ public class MainActivity extends Activity {
 
         LinearLayout stepsCard = card();
         stepsCard.addView(sectionTitle(R.drawable.ic_book, "Быстрая настройка"));
-        addStep(stepsCard, "1", "Установите Tailscale на телефон и ПК, войдите в один аккаунт и подключите оба устройства.");
-        addStep(stepsCard, "2", "Установите RustDesk на ПК и Android. На ПК включите Direct IP Access в настройках безопасности.");
-        addStep(stepsCard, "3", "Укажите Tailscale IP компьютера и порт 21118. Проверьте доступность, затем откройте RustDesk и подключитесь к скопированному адресу.");
-        TextView note = text("Не настраивайте проброс портов на роутере. Вход в RustDesk всё равно требует подтверждения на вашем ПК.", 13, ACCENT, false);
+        addStep(stepsCard, "1", "Без дополнительных приложений: подключите телефон к домашнему Wi-Fi, укажите локальный IP ПК и настройте MAC/broadcast для WoL.");
+        addStep(stepsCard, "2", "Проверка порта работает для частного IP в LAN/VPN. Для управления экраном приложение копирует адрес и открывает RustDesk, если он установлен.");
+        addStep(stepsCard, "3", "Для доступа из интернета нужен VPN; relay этого проекта принимает только устройства Tailscale. Не открывайте RDP или relay-порты напрямую в интернет.");
+        TextView note = text("Экран, мышь, клавиатура и передача файлов не встроены в APK: ими управляет совместимый удалённый клиент.", 13, ACCENT, false);
         LinearLayout.LayoutParams noteParams = params(-1, -2);
         noteParams.topMargin = dp(14);
         stepsCard.addView(note, noteParams);
@@ -263,8 +263,8 @@ public class MainActivity extends Activity {
         if (address == null) {
             return;
         }
-        if (!isVpnActive()) {
-            setStatus("Tailscale не подключён", "Сначала подключите Tailscale на телефоне.", RED);
+        if (requiresVpn(address.host) && !isVpnActive()) {
+            setStatus("VPN не подключён", "Подключите VPN на телефоне для доступа к этому адресу.", RED);
             return;
         }
         setStatus("Проверяю компьютер…", address.host + ":" + address.port, ACCENT);
@@ -285,16 +285,16 @@ public class MainActivity extends Activity {
                     }
                 }
                 if (connected) {
-                    result = "Компьютер доступен через Tailscale на порту " + address.port + ".";
+                    result = "ПК доступен по частному адресу на порту " + address.port + ".";
                     color = ACCENT;
                 } else {
                     result = lastError != null && lastError instanceof java.net.SocketTimeoutException
-                            ? "Нет ответа от ПК. Проверьте Tailscale, RustDesk и порт."
-                            : "Порт недоступен. Проверьте Direct IP Access и настройки брандмауэра.";
+                            ? "Нет ответа от ПК. Проверьте домашнюю сеть/VPN, службу и порт."
+                            : "Порт недоступен. Проверьте службу удалённого доступа и брандмауэр.";
                     color = RED;
                 }
             } catch (IOException e) {
-                result = "Не удалось найти компьютер. Проверьте Tailscale-адрес и подключение.";
+                result = "Не удалось найти компьютер. Проверьте частный IP, DNS и подключение.";
                 color = RED;
             }
             final String message = result;
@@ -308,15 +308,15 @@ public class MainActivity extends Activity {
         if (address == null) {
             return;
         }
-        if (!isVpnActive()) {
-            setStatus("Tailscale не подключён", "Подключите Tailscale, прежде чем открывать соединение.", RED);
+        if (requiresVpn(address.host) && !isVpnActive()) {
+            setStatus("VPN не подключён", "Подключите VPN, прежде чем открывать это соединение.", RED);
             return;
         }
         String target = address.host + ":" + address.port;
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         clipboard.setPrimaryClip(ClipData.newPlainText("Адрес компьютера", target));
-        setStatus("Адрес скопирован", "В RustDesk вставьте " + target + " и подтвердите соединение на ПК.", ACCENT);
-        openApp(RUSTDESK_PACKAGE, "https://rustdesk.com/download/");
+        setStatus("Адрес скопирован", target
+                + ". Для управления экраном нужен отдельный совместимый RDP/RustDesk-клиент.", ACCENT);
     }
 
     private void wakePc() {
@@ -343,11 +343,11 @@ public class MainActivity extends Activity {
         if (!isIpv4(broadcast) || wakePort < 1 || wakePort > 65535
                 || relayPort < 1 || relayPort > 65535
                 || (!relay.isEmpty() && !isTailscaleIpv4(relay))) {
-            setStatus("Проверьте параметры WoL", "Relay должен иметь Tailscale IPv4 (100.64.0.0/10); проверьте broadcast и порты.", RED);
+            setStatus("Проверьте параметры WoL", "Relay этого проекта требует Tailscale IPv4 100.64.0.0/10; проверьте broadcast и порты.", RED);
             return;
         }
         if (!relay.isEmpty() && !isVpnActive()) {
-            setStatus("Tailscale не подключён", "Подключите телефон к своему tailnet перед отправкой через relay.", RED);
+            setStatus("Tailscale не подключён", "Для интернет-relay подключите Tailscale на телефоне.", RED);
             return;
         }
 
@@ -360,7 +360,7 @@ public class MainActivity extends Activity {
                 .apply();
         setStatus("Отправляю Magic Packet…", relay.isEmpty()
                 ? "Отправка в локальную сеть " + broadcast
-                : "Через Tailscale relay " + relay + ":" + relayPort, ACCENT);
+                : "Через домашний Tailscale-relay " + relay + ":" + relayPort, ACCENT);
 
         final byte[] packet = createMagicPacket(mac);
         final String destination = relay.isEmpty() ? broadcast : relay;
@@ -402,15 +402,15 @@ public class MainActivity extends Activity {
                         if (isFinishing()) {
                             return;
                         }
-                        if (!isVpnActive()) {
-                            setStatus("ПК доступен", "Для безопасного подключения включите Tailscale на телефоне.", ACCENT);
+                        if (requiresVpn(pc.host) && !isVpnActive()) {
+                            setStatus("ПК доступен", "Подключите VPN на телефоне для удалённого доступа.", ACCENT);
                             return;
                         }
-                        setStatus("ПК доступен", "RustDesk отвечает. Можно подключаться.", ACCENT);
+                        setStatus("ПК доступен", "Служба отвечает. Можно открыть совместимый клиент.", ACCENT);
                         new AlertDialog.Builder(this)
                                 .setTitle("Компьютер включён")
-                                .setMessage("ПК доступен через Tailscale. Открыть RustDesk?")
-                                .setPositiveButton("Открыть RustDesk", (dialog, which) -> openConnection())
+                                .setMessage("Порт отвечает. Скопировать адрес для удалённого клиента?")
+                                .setPositiveButton("Скопировать адрес", (dialog, which) -> openConnection())
                                 .setNegativeButton("Позже", null)
                                 .show();
                     });
@@ -427,7 +427,7 @@ public class MainActivity extends Activity {
             final String details = lastFailure;
             mainHandler.post(() -> setStatus("ПК пока не отвечает",
                     "Magic Packet отправлен, но TCP-порт недоступен (" + details
-                            + "). Проверьте BIOS/UEFI, сетевую карту, RustDesk и relay.", RED));
+                            + "). Проверьте BIOS/UEFI, сетевую карту, службу и relay.", RED));
         });
     }
 
@@ -493,14 +493,39 @@ public class MainActivity extends Activity {
         return first == 100 && second >= 64 && second <= 127;
     }
 
+    private boolean isPrivateOverlayIpv4(String value) {
+        if (!isIpv4(value)) {
+            return false;
+        }
+        String[] parts = value.split("\\.");
+        int first = Integer.parseInt(parts[0]);
+        int second = Integer.parseInt(parts[1]);
+        return first == 10
+                || first == 172 && second >= 16 && second <= 31
+                || first == 192 && second == 168
+                || isTailscaleIpv4(value);
+    }
+
+    private boolean isAllowedHost(String host) {
+        String normalized = host.toLowerCase(java.util.Locale.ROOT);
+        return isPrivateOverlayIpv4(host)
+                || normalized.endsWith(".ts.net")
+                || normalized.endsWith(".local")
+                || normalized.endsWith(".home.arpa");
+    }
+
+    private boolean requiresVpn(String host) {
+        String normalized = host.toLowerCase(java.util.Locale.ROOT);
+        return isTailscaleIpv4(host) || normalized.endsWith(".ts.net");
+    }
+
     private ConnectionAddress readAddress() {
         String host = hostInput.getText().toString().trim();
         String portText = portInput.getText().toString().trim();
-        boolean magicDnsName = host.toLowerCase(java.util.Locale.ROOT).endsWith(".ts.net");
         if (host.isEmpty() || host.length() > 253 || !host.matches("[A-Za-z0-9.-]+")
                 || host.startsWith(".") || host.endsWith(".") || host.contains("..")
-                || (!isTailscaleIpv4(host) && !magicDnsName)) {
-            setStatus("Проверьте адрес", "Введите Tailscale IPv4 из 100.64.0.0/10 или полное имя вида pc.tailnet.ts.net.", RED);
+                || !isAllowedHost(host)) {
+            setStatus("Проверьте адрес", "Разрешены только частный IP домашней сети/VPN, .local, .home.arpa или имя .ts.net.", RED);
             return null;
         }
         int port;
