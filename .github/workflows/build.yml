@@ -78,12 +78,14 @@ jobs:
             --hidden-import pygetwindow --hidden-import pymsgbox --hidden-import pyrect ^
             --hidden-import pyperclip --hidden-import psutil ^
             server.py
+          pyinstaller --noconfirm --clean --onefile --console --name PCRemoteRelay --icon app.ico --paths ..\relay ..\relay\relay_server.py
 
       - name: Package Windows files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path package | Out-Null
           Copy-Item windows/dist/PCRemoteServer.exe package/
+          Copy-Item windows/dist/PCRemoteRelay.exe package/
           Copy-Item windows/*.bat package/
           Copy-Item windows/*.ps1 package/
           Copy-Item windows/requirements.txt package/
@@ -95,6 +97,7 @@ jobs:
           name: PC-Remote-Control-Windows
           path: |
             windows/dist/PCRemoteServer.exe
+            windows/dist/PCRemoteRelay.exe
             PC-Remote-Control-Windows.zip
 
   release:
