@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -23,6 +24,7 @@ import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -36,6 +38,7 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.ArrayList;
 
 public class MainActivity extends Activity {
     private static final String RUSTDESK_PACKAGE = "com.carriez.flutter_hbb";
@@ -66,6 +69,7 @@ public class MainActivity extends Activity {
     private TextView statusMessage;
     private View statusDot;
     private ExecutorService networkExecutor;
+    private final ArrayList<LinearLayout> navigationItems = new ArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -87,28 +91,44 @@ public class MainActivity extends Activity {
     }
 
     private void buildScreen() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
+        scroll.setSmoothScrollingEnabled(true);
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(26), dp(20), dp(32));
+        content.setPadding(dp(20), dp(20), dp(20), dp(24));
         scroll.addView(content);
-        setContentView(scroll);
 
-        TextView eyebrow = text("ПЕРСОНАЛЬНОЕ ПОДКЛЮЧЕНИЕ", 11, ACCENT, true);
-        eyebrow.setLetterSpacing(0.12f);
-        content.addView(eyebrow);
-        TextView title = text("PC Remote", 32, TEXT, true);
-        LinearLayout.LayoutParams titleParams = params(-1, -2);
-        titleParams.topMargin = dp(5);
-        content.addView(title, titleParams);
-        TextView subtitle = text("Безопасный доступ к своему компьютеру", 15, MUTED, false);
-        LinearLayout.LayoutParams subtitleParams = params(-1, -2);
-        subtitleParams.topMargin = dp(5);
-        subtitleParams.bottomMargin = dp(22);
-        content.addView(subtitle, subtitleParams);
+        LinearLayout hero = new LinearLayout(this);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(18), dp(18), dp(10), dp(18));
+        hero.setBackground(heroBackground());
+        LinearLayout heroCopy = new LinearLayout(this);
+        heroCopy.setOrientation(LinearLayout.VERTICAL);
+        TextView heroTag = text("ВАШ ЛИЧНЫЙ ДОСТУП", 10, ACCENT, true);
+        heroTag.setLetterSpacing(0.1f);
+        heroCopy.addView(heroTag);
+        TextView title = text("PC Remote", 27, TEXT, true);
+        LinearLayout.LayoutParams heroTitleParams = params(-1, -2);
+        heroTitleParams.topMargin = dp(7);
+        heroCopy.addView(title, heroTitleParams);
+        TextView subtitle = text("Компьютер всегда\nпод рукой", 14, Color.rgb(193, 205, 223), false);
+        LinearLayout.LayoutParams heroSubtitleParams = params(-1, -2);
+        heroSubtitleParams.topMargin = dp(4);
+        heroCopy.addView(subtitle, heroSubtitleParams);
+        hero.addView(heroCopy, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView deviceArt = new ImageView(this);
+        deviceArt.setImageResource(R.drawable.hero_devices);
+        deviceArt.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        deviceArt.setContentDescription("Иллюстрация телефона и компьютера");
+        hero.addView(deviceArt, params(dp(132), dp(108)));
+        content.addView(hero, withBottomMargin());
 
         LinearLayout statusCard = card();
         LinearLayout statusRow = new LinearLayout(this);
@@ -120,8 +140,8 @@ public class MainActivity extends Activity {
         statusRow.addView(statusDot, dotParams);
         LinearLayout statusCopy = new LinearLayout(this);
         statusCopy.setOrientation(LinearLayout.VERTICAL);
-        statusTitle = text("Ожидание подключения", 16, TEXT, true);
-        statusMessage = text("Подключите телефон и ПК к одной сети Tailscale.", 13, MUTED, false);
+        statusTitle = text("Защищённое подключение", 15, TEXT, true);
+        statusMessage = text("Tailscale соединит телефон и ваш ПК.", 13, MUTED, false);
         LinearLayout.LayoutParams msgParams = params(-1, -2);
         msgParams.topMargin = dp(4);
         statusCopy.addView(statusTitle);
@@ -131,7 +151,7 @@ public class MainActivity extends Activity {
         content.addView(statusCard, withBottomMargin());
 
         LinearLayout connectionCard = card();
-        connectionCard.addView(text("Ваш компьютер", 18, TEXT, true));
+        connectionCard.addView(sectionTitle(R.drawable.ic_computer, "Ваш компьютер"));
         addLabel(connectionCard, "Tailscale IP или MagicDNS-имя");
         hostInput = input(preferences.getString(PREF_HOST, ""), "100.x.x.x или pc.tailnet.ts.net");
         connectionCard.addView(hostInput, fieldParams());
@@ -140,12 +160,13 @@ public class MainActivity extends Activity {
         portInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         connectionCard.addView(portInput, fieldParams());
         Button saveButton = button("Сохранить адрес", BLUE);
+        setButtonIcon(saveButton, R.drawable.ic_check, TEXT);
         saveButton.setOnClickListener(v -> saveAddress());
         connectionCard.addView(saveButton, buttonParams());
         content.addView(connectionCard, withBottomMargin());
 
         LinearLayout wakeCard = card();
-        wakeCard.addView(text("Удалённое включение", 18, TEXT, true));
+        wakeCard.addView(sectionTitle(R.drawable.ic_bolt, "Удалённое включение"));
         TextView wakeIntro = text("Для включения через интернет нужен отдельный постоянно включённый узел дома с Tailscale.", 13, MUTED, false);
         LinearLayout.LayoutParams introParams = params(-1, -2);
         introParams.topMargin = dp(6);
@@ -169,26 +190,31 @@ public class MainActivity extends Activity {
         wakeCard.addView(relayPortInput, fieldParams());
         Button wakeButton = button("Включить ПК", ACCENT);
         wakeButton.setTextColor(BG);
+        setButtonIcon(wakeButton, R.drawable.ic_bolt, BG);
         wakeButton.setOnClickListener(v -> wakePc());
         LinearLayout.LayoutParams wakeButtonParams = buttonParams();
         wakeCard.addView(wakeButton, wakeButtonParams);
         content.addView(wakeCard, withBottomMargin());
 
-        Button checkButton = button("Проверить доступность", ACCENT);
+        Button checkButton = button("Проверить связь", ACCENT);
         checkButton.setTextColor(BG);
+        setButtonIcon(checkButton, R.drawable.ic_connection, BG);
         checkButton.setOnClickListener(v -> checkAvailability());
         content.addView(checkButton, withBottomMargin());
 
         Button connectButton = button("Скопировать адрес и открыть RustDesk", BLUE);
+        setButtonIcon(connectButton, R.drawable.ic_remote, TEXT);
         connectButton.setOnClickListener(v -> openConnection());
         content.addView(connectButton, withBottomMargin());
 
         LinearLayout appsRow = new LinearLayout(this);
         appsRow.setOrientation(LinearLayout.HORIZONTAL);
         Button tailscaleButton = button("Открыть Tailscale", CARD);
+        setButtonIcon(tailscaleButton, R.drawable.ic_shield, ACCENT);
         tailscaleButton.setOnClickListener(v -> openApp(TAILSCALE_PACKAGE,
                 "https://play.google.com/store/apps/details?id=com.tailscale.ipn"));
         Button rustdeskButton = button("Открыть RustDesk", CARD);
+        setButtonIcon(rustdeskButton, R.drawable.ic_computer, TEXT);
         rustdeskButton.setOnClickListener(v -> openApp(RUSTDESK_PACKAGE, "https://rustdesk.com/download/"));
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(50), 1);
         half.rightMargin = dp(6);
@@ -199,7 +225,7 @@ public class MainActivity extends Activity {
         content.addView(appsRow, withBottomMargin());
 
         LinearLayout stepsCard = card();
-        stepsCard.addView(text("Первое подключение", 18, TEXT, true));
+        stepsCard.addView(sectionTitle(R.drawable.ic_book, "Быстрая настройка"));
         addStep(stepsCard, "1", "Установите Tailscale на телефон и ПК, войдите в один аккаунт и подключите оба устройства.");
         addStep(stepsCard, "2", "Установите RustDesk на ПК и Android. На ПК включите Direct IP Access в настройках безопасности.");
         addStep(stepsCard, "3", "Укажите Tailscale IP компьютера и порт 21118. Проверьте доступность, затем откройте RustDesk и подключитесь к скопированному адресу.");
@@ -208,6 +234,23 @@ public class MainActivity extends Activity {
         noteParams.topMargin = dp(14);
         stepsCard.addView(note, noteParams);
         content.addView(stepsCard);
+
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setGravity(Gravity.CENTER);
+        navigation.setPadding(dp(10), dp(8), dp(10), dp(8));
+        navigation.setBackground(roundRect(Color.rgb(16, 24, 39), 20));
+        navigation.setElevation(dp(10));
+        navigationItems.clear();
+        LinearLayout homeTab = navItem("Подключение", R.drawable.ic_computer, connectionCard, scroll);
+        LinearLayout wakeTab = navItem("Включение", R.drawable.ic_bolt, wakeCard, scroll);
+        LinearLayout guideTab = navItem("Инструкция", R.drawable.ic_book, stepsCard, scroll);
+        navigation.addView(homeTab, new LinearLayout.LayoutParams(0, -1, 1));
+        navigation.addView(wakeTab, new LinearLayout.LayoutParams(0, -1, 1));
+        navigation.addView(guideTab, new LinearLayout.LayoutParams(0, -1, 1));
+        root.addView(navigation, params(-1, dp(72)));
+        selectNavigationItem(homeTab);
+        setContentView(root);
 
         content.setAlpha(0f);
         content.setTranslationY(dp(10));
@@ -554,6 +597,80 @@ public class MainActivity extends Activity {
         layout.setBackground(roundRect(CARD, 18));
         layout.setElevation(dp(2));
         return layout;
+    }
+
+    private GradientDrawable heroBackground() {
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.rgb(18, 60, 67), Color.rgb(21, 39, 62), Color.rgb(39, 40, 76)});
+        drawable.setCornerRadius(dp(24));
+        drawable.setStroke(dp(1), Color.rgb(44, 75, 93));
+        return drawable;
+    }
+
+    private LinearLayout sectionTitle(int iconResource, String title) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = image(iconResource, ACCENT);
+        icon.setPadding(dp(10), dp(10), dp(10), dp(10));
+        icon.setBackground(roundRect(FIELD, 14));
+        row.addView(icon, params(dp(44), dp(44)));
+        TextView heading = text(title, 18, TEXT, true);
+        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(0, -2, 1);
+        headingParams.leftMargin = dp(12);
+        row.addView(heading, headingParams);
+        return row;
+    }
+
+    private ImageView image(int resource, int tint) {
+        ImageView view = new ImageView(this);
+        Drawable drawable = getDrawable(resource);
+        if (drawable != null) {
+            drawable.setTint(tint);
+            view.setImageDrawable(drawable);
+        }
+        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        return view;
+    }
+
+    private void setButtonIcon(Button button, int resource, int tint) {
+        Drawable drawable = getDrawable(resource);
+        if (drawable != null) {
+            drawable.setTint(tint);
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(drawable, null, null, null);
+            button.setCompoundDrawablePadding(dp(9));
+        }
+    }
+
+    private LinearLayout navItem(String label, int iconResource, View anchor, ScrollView scroll) {
+        LinearLayout item = new LinearLayout(this);
+        item.setGravity(Gravity.CENTER);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setPadding(dp(4), dp(4), dp(4), dp(4));
+        ImageView icon = image(iconResource, MUTED);
+        TextView caption = text(label, 10, MUTED, false);
+        LinearLayout.LayoutParams captionParams = params(-2, -2);
+        captionParams.topMargin = dp(3);
+        item.addView(icon, params(dp(22), dp(22)));
+        item.addView(caption, captionParams);
+        item.setContentDescription(label);
+        item.setOnClickListener(view -> {
+            selectNavigationItem(item);
+            scroll.smoothScrollTo(0, Math.max(0, anchor.getTop() - dp(16)));
+        });
+        navigationItems.add(item);
+        return item;
+    }
+
+    private void selectNavigationItem(LinearLayout selected) {
+        for (LinearLayout item : navigationItems) {
+            boolean active = item == selected;
+            item.setBackground(roundRect(active ? Color.rgb(29, 47, 66) : Color.TRANSPARENT, 14));
+            ImageView icon = (ImageView) item.getChildAt(0);
+            TextView caption = (TextView) item.getChildAt(1);
+            icon.setColorFilter(active ? ACCENT : MUTED);
+            caption.setTextColor(active ? ACCENT : MUTED);
+        }
     }
 
     private Button button(String label, int color) {
