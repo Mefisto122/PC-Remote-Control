@@ -1,5 +1,6 @@
 package com.pcremote;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -10,6 +11,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -41,6 +43,9 @@ public class Ui {
     public static final int STYLE_TEAL = 5;
     public static final int STYLE_AMBER = 6;
     public static final int STYLE_GHOST = 7;
+
+    /** Light tactile tick on every press; can be switched off in Settings. */
+    public static boolean haptics = true;
 
     public final Activity a;
     public final boolean dark;
@@ -111,8 +116,8 @@ public class Ui {
 
     /** Frosted panel: subtle vertical gradient, hairline border, large radius. */
     public GradientDrawable glass(int radiusDp) {
-        int top = dark ? Color.rgb(22, 29, 48) : Color.rgb(255, 255, 255);
-        int bottom = dark ? Color.rgb(12, 17, 30) : Color.rgb(247, 250, 255);
+        int top = dark ? Color.argb(246, 22, 29, 48) : Color.argb(250, 255, 255, 255);
+        int bottom = dark ? Color.argb(236, 12, 17, 30) : Color.argb(244, 247, 250, 255);
         GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, bottom});
         shape.setCornerRadius(dp(radiusDp));
         shape.setStroke(dp(1), border());
@@ -160,6 +165,34 @@ public class Ui {
     /** Whole-screen canvas gradient. */
     public GradientDrawable screenBg() {
         return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{bgTop(), bg()});
+    }
+
+    /** Animated ambient background: canvas gradient plus slowly drifting aurora glows. */
+    public Drawable auroraBg() {
+        if (dark) {
+            return new AuroraDrawable(bgTop(), bg(), new int[]{
+                    Color.argb(70, 45, 226, 208), Color.argb(80, 139, 108, 255), Color.argb(40, 86, 164, 255)}, d);
+        }
+        return new AuroraDrawable(bgTop(), bg(), new int[]{
+                Color.argb(36, 9, 134, 128), Color.argb(32, 112, 70, 232), Color.argb(26, 37, 99, 235)}, d);
+    }
+
+    /** Counts a number up/down smoothly (CPU %, RAM %, latency…). */
+    public void animateInt(final TextView view, final int from, final int to, final String suffix) {
+        if (view == null) return;
+        if (from == to || !ValueAnimator.areAnimatorsEnabled()) {
+            view.setText(to + suffix);
+            return;
+        }
+        ValueAnimator anim = ValueAnimator.ofInt(from, to);
+        anim.setDuration(480);
+        anim.setInterpolator(new DecelerateInterpolator(1.6f));
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator animation) {
+                view.setText(animation.getAnimatedValue() + suffix);
+            }
+        });
+        anim.start();
     }
 
     // ------------------------------------------------------------------
@@ -378,6 +411,9 @@ public class Ui {
             @Override public boolean onTouch(View v, MotionEvent event) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
+                    if (haptics) {
+                        try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) { }
+                    }
                     v.animate().cancel();
                     v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(70).setInterpolator(new DecelerateInterpolator()).start();
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {

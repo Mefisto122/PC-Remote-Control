@@ -252,6 +252,7 @@ public class MainActivity extends Activity {
     private MeterView dashDiskMeter;
     private LinearLayout dashWindowsBox;
     private TextView dashActivityView;
+    private int dashCpuShown = -1, dashRamShown = -1, dashDiskShown = -1;
     private int dashGen = 0;
     private JSONObject dashboardData;
     private final Runnable voiceRestart = new Runnable() {
@@ -276,6 +277,7 @@ public class MainActivity extends Activity {
         installCrashHandler();
         prefs = getSharedPreferences("pc_remote", MODE_PRIVATE);
         dark = prefs.getBoolean("dark_theme", true);
+        Ui.haptics = prefs.getBoolean("haptics", true);
         ui = new Ui(this, dark);
         profiles = Profile.loadAll(this);
         applySystemBars();
@@ -451,7 +453,7 @@ public class MainActivity extends Activity {
     private LinearLayout screenRoot() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(ui.screenBg());
+        root.setBackground(ui.auroraBg());
         root.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(10));
         return root;
     }
@@ -779,6 +781,13 @@ public class MainActivity extends Activity {
         LinearLayout themeCard = ui.card();
         themeCard.addView(switchRow("Тёмная тема", "Тёмное или светлое оформление приложения", dark, new java.util.function.Consumer<Boolean>() {
             @Override public void accept(Boolean value) { applyThemePreference(value); }
+        }));
+        themeCard.addView(ui.divider());
+        themeCard.addView(switchRow("Вибрация при нажатии", "Лёгкий отклик на нажатия кнопок и карточек", prefs.getBoolean("haptics", true), new java.util.function.Consumer<Boolean>() {
+            @Override public void accept(Boolean value) {
+                prefs.edit().putBoolean("haptics", value).apply();
+                Ui.haptics = value;
+            }
         }));
         body.addView(themeCard);
 
@@ -1776,6 +1785,9 @@ public class MainActivity extends Activity {
         dashDiskMeter = null;
         dashWindowsBox = null;
         dashActivityView = null;
+        dashCpuShown = -1;
+        dashRamShown = -1;
+        dashDiskShown = -1;
         mediaTrackView = null;
         mediaVolumeLabel = null;
         netInfoView = null;
@@ -2108,8 +2120,15 @@ public class MainActivity extends Activity {
             boolean cpuKnown = !s.isNull("cpu_percent");
             double cpu = s.optDouble("cpu_percent", 0);
             if (dashCpuValue != null) {
-                dashCpuValue.setText(cpuKnown ? Math.round(cpu) + "%" : "—");
-                dashCpuValue.setTextColor(cpuKnown && cpu >= 85 ? ui.danger() : ui.text());
+                if (cpuKnown) {
+                    int nowCpu = (int) Math.round(cpu);
+                    ui.animateInt(dashCpuValue, dashCpuShown < 0 ? nowCpu : dashCpuShown, nowCpu, "%");
+                    dashCpuShown = nowCpu;
+                    dashCpuValue.setTextColor(nowCpu >= 85 ? ui.danger() : ui.text());
+                } else {
+                    dashCpuValue.setText("—");
+                    dashCpuShown = -1;
+                }
             }
             if (dashCpuMeter != null) dashCpuMeter.setPercent(cpuKnown ? (int) Math.round(cpu) : 0);
             if (dashCpuSub != null) {
@@ -2118,7 +2137,16 @@ public class MainActivity extends Activity {
             }
             boolean memKnown = !s.isNull("mem_percent") && s.optLong("mem_total") > 0;
             double mem = s.optDouble("mem_percent", 0);
-            if (dashRamValue != null) dashRamValue.setText(memKnown ? Math.round(mem) + "%" : "—");
+            if (dashRamValue != null) {
+                if (memKnown) {
+                    int nowRam = (int) Math.round(mem);
+                    ui.animateInt(dashRamValue, dashRamShown < 0 ? nowRam : dashRamShown, nowRam, "%");
+                    dashRamShown = nowRam;
+                } else {
+                    dashRamValue.setText("—");
+                    dashRamShown = -1;
+                }
+            }
             if (dashRamMeter != null) dashRamMeter.setPercent(memKnown ? (int) Math.round(mem) : 0);
             if (dashRamSub != null) {
                 dashRamSub.setText(memKnown
@@ -2130,11 +2158,14 @@ public class MainActivity extends Activity {
                 long total = s.optLong("disk_total");
                 long free = s.optLong("disk_free");
                 int used = (int) Math.round((total - free) * 100.0 / total);
-                if (dashDiskValue != null) dashDiskValue.setText(used + "%");
+                if (dashDiskValue != null) {
+                    ui.animateInt(dashDiskValue, dashDiskShown < 0 ? used : dashDiskShown, used, "%");
+                    dashDiskShown = used;
+                }
                 if (dashDiskMeter != null) dashDiskMeter.setPercent(used);
                 if (dashDiskSub != null) dashDiskSub.setText("свободно " + formatSize(free));
             } else {
-                if (dashDiskValue != null) dashDiskValue.setText("—");
+                if (dashDiskValue != null) { dashDiskValue.setText("—"); dashDiskShown = -1; }
                 if (dashDiskSub != null) dashDiskSub.setText("нет данных");
             }
             if (dashUptimeValue != null) {

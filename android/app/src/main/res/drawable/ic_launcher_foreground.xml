@@ -3,33 +3,38 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- orbit ring -->
+    <path
+        android:pathData="M54,54 m-37,0 a37,37 0 1,1 74,0 a37,37 0 1,1 -74,0"
+        android:strokeColor="#332DE2D0"
+        android:strokeWidth="2.2" />
     <!-- monitor body -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M30,28 H78 A6,6 0 0 1 84,34 V64 A6,6 0 0 1 78,70 H30 A6,6 0 0 1 24,64 V34 A6,6 0 0 1 30,28 Z" />
+        android:pathData="M30,29 H78 A7,7 0 0 1 85,36 V64 A7,7 0 0 1 78,71 H30 A7,7 0 0 1 23,64 V36 A7,7 0 0 1 30,29 Z" />
     <!-- screen -->
     <path
-        android:fillColor="#0E1733"
-        android:pathData="M32,33 H76 A3,3 0 0 1 79,36 V62 A3,3 0 0 1 76,65 H32 A3,3 0 0 1 29,62 V36 A3,3 0 0 1 32,33 Z" />
+        android:fillColor="#0A1226"
+        android:pathData="M32,34 H76 A3.5,3.5 0 0 1 79.5,37.5 V62.5 A3.5,3.5 0 0 1 76,66 H32 A3.5,3.5 0 0 1 28.5,62.5 V37.5 A3.5,3.5 0 0 1 32,34 Z" />
     <!-- stand -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M49,70 H59 V77 H49 Z" />
+        android:pathData="M49,71 H59 V78 H49 Z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M40,77 H68 A3,3 0 0 1 71,80 V82 H37 V80 A3,3 0 0 1 40,77 Z" />
-    <!-- cursor -->
+        android:pathData="M40,78 H68 A3,3 0 0 1 71,81 V83 H37 V81 A3,3 0 0 1 40,78 Z" />
+    <!-- cursor (mint) -->
     <path
-        android:fillColor="#FFFFFFFF"
+        android:fillColor="#2DE2D0"
         android:pathData="M44,41 L44,58 L49,53.6 L52.4,60.2 L56.2,58.4 L52.8,51.8 L59,51.8 Z" />
-    <!-- signal dots -->
+    <!-- signal dots: mint, violet, blue -->
     <path
-        android:fillColor="#7CE0FF"
-        android:pathData="M64,42 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+        android:fillColor="#2DE2D0"
+        android:pathData="M64,43 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
     <path
-        android:fillColor="#7CE0FF"
-        android:pathData="M70.5,42 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+        android:fillColor="#8B6CFF"
+        android:pathData="M70.5,43 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
     <path
-        android:fillColor="#7CE0FF"
-        android:pathData="M75.5,42 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
+        android:fillColor="#56A4FF"
+        android:pathData="M75.5,43 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
 </vector>

@@ -2,10 +2,21 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#5B9DFF</item>
-        <item name="android:navigationBarColor">#090D1A</item>
-        <item name="android:statusBarColor">#090D1A</item>
-        <item name="android:windowBackground">#090D1A</item>
+        <item name="android:colorAccent">#2DE2D0</item>
+        <item name="android:navigationBarColor">#050810</item>
+        <item name="android:statusBarColor">#050810</item>
+        <item name="android:windowBackground">#050810</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:alertDialogTheme">@style/AppDialogTheme</item>
+    </style>
+
+    <style name="AppDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#2DE2D0</item>
+        <item name="android:colorBackground">#111830</item>
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+        <item name="android:textColorPrimary">#EEF4FC</item>
+        <item name="android:textColorSecondary">#9AA8C8</item>
+        <item name="android:colorControlNormal">#8B6CFF</item>
+        <item name="android:backgroundDimAmount">0.62</item>
     </style>
 </resources>
