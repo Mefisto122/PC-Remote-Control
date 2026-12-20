@@ -281,6 +281,14 @@ public class VoiceCommands {
             return new Command("clip_get", "", "Получить буфер обмена с ПК", false, 1);
         }
 
+        // Multi-monitor: move the active window between displays (Win+Shift+Left/Right)
+        boolean monitorWord = t.contains("монитор")
+                || ((t.contains("друг") || t.contains("втор") || t.contains("следующ") || t.contains("предыдущ") || t.contains("перв")) && t.contains("экран"));
+        if (monitorWord) {
+            if (t.contains("предыдущ") || t.contains("перв") || t.contains("лев")) return key("win+shift+left", "Окно на предыдущий монитор");
+            return key("win+shift+right", "Окно на другой монитор");
+        }
+
         // Windows shortcuts
         if (t.contains("сверни") || t.contains("рабочий стол") || t.contains("покажи стол")) {
             return key("win+d", "Свернуть все окна");
@@ -352,6 +360,7 @@ public class VoiceCommands {
         list.add("Разблокировать");
         list.add("Сверни все окна");
         list.add("Переключи окно");
+        list.add("Выведи окно на другой монитор");
         list.add("Статус");
         return list;
     }

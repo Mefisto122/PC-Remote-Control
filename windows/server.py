@@ -73,7 +73,7 @@ except ImportError:  # pragma: no cover
     ImageGrab = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "3.3.5"
+VERSION = "3.3.6"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -1516,6 +1516,10 @@ def open_app(app: str, query: str = "") -> str:
     spec = APP_WHITELIST.get(key)
     if spec is None:
         raise ValueError("app is not allowed")
+    if key == "yandex_music_search" and not str(query or "").strip():
+        # No song/artist given: just open the desktop app instead of an empty web search.
+        key = "yandex_music"
+        spec = APP_WHITELIST[key]
     title = spec["title"]
     want_play = bool(spec.get("play"))
     already_running = bool(_app_processes(spec)) if want_play else False
@@ -1535,9 +1539,8 @@ def open_app(app: str, query: str = "") -> str:
                 launched = True
     if launched:
         if want_play:
-            if already_running:
-                return f"{title} уже открыта"
-            time.sleep(3.0)
+            # Already open: just send Play (1 s is enough for the window to take focus).
+            time.sleep(1.0 if already_running else 3.0)
             perform_action("playpause")
             return f"Включаю музыку: {title}"
         return f"Запускаю: {title}"

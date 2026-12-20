@@ -151,6 +151,9 @@ public class MainActivity extends Activity {
 
     // Action feedback, live PC status and unlock state
     private TextView actionStatusView;
+    private TextView heroStatusView;
+    private TextView heroBadgeView;
+    private TextView heroInfoView;
     private LinearLayout bannerBox;
     private TextView pcStateBox;
     private final List<String> recentLog = new ArrayList<>();
@@ -443,6 +446,9 @@ public class MainActivity extends Activity {
     private void showDevices() {
         stopMonitor();
         stopRelay();
+        heroStatusView = null;
+        heroBadgeView = null;
+        heroInfoView = null;
         screen = SCREEN_DEVICES;
         profiles = Profile.loadAll(this);
         LinearLayout root = screenRoot();
@@ -1176,6 +1182,28 @@ public class MainActivity extends Activity {
         accentLp.setMargins(0, ui.dp(8), 0, 0);
         root.addView(accentLine, accentLp);
 
+        // Dashboard hero: connection + what the PC is doing right now
+        LinearLayout heroCard = new LinearLayout(this);
+        heroCard.setOrientation(LinearLayout.VERTICAL);
+        heroCard.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(14));
+        heroCard.setBackground(ui.gradient(ui.accent(), ui.accent2(), 22));
+        heroCard.setElevation(ui.dp(4));
+        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        heroLp.setMargins(0, ui.dp(12), 0, 0);
+        heroCard.setLayoutParams(heroLp);
+        LinearLayout heroTop = ui.row();
+        heroStatusView = ui.bold("Подключение…", 18, Color.WHITE);
+        heroTop.addView(heroStatusView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        heroBadgeView = ui.badge("● ПОДКЛЮЧЕНО", Color.WHITE, Color.argb(46, 255, 255, 255));
+        heroTop.addView(heroBadgeView);
+        heroCard.addView(heroTop);
+        heroInfoView = ui.text("Проверяю состояние компьютера…", 13, Color.argb(215, 255, 255, 255));
+        heroInfoView.setPadding(0, ui.dp(4), 0, 0);
+        heroInfoView.setSingleLine(true);
+        heroInfoView.setEllipsize(TextUtils.TruncateAt.END);
+        heroCard.addView(heroInfoView);
+        root.addView(heroCard);
+
         actionStatusView = ui.text("Готово к работе — нажмите команду", 12.5f, ui.muted());
         actionStatusView.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
         actionStatusView.setBackground(ui.rounded(ui.surface2(), 12));
@@ -1279,15 +1307,16 @@ public class MainActivity extends Activity {
             tab.setTextSize(13.5f);
             tab.setGravity(Gravity.CENTER);
             tab.setSingleLine(true);
-            tab.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
+            tab.setPadding(ui.dp(16), ui.dp(11), ui.dp(16), ui.dp(11));
             tab.setTextColor(selected ? ui.onAccent() : ui.text());
             tab.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             tab.setCompoundDrawablesWithIntrinsicBounds(TAB_ICONS[i], 0, 0, 0);
             tab.setCompoundDrawablePadding(ui.dp(6));
             tab.setCompoundDrawableTintList(ColorStateList.valueOf(selected ? ui.onAccent() : ui.muted()));
-            tab.setBackground(selected ? ui.gradientRipple(ui.accent(), ui.accent2(), 22) : ui.ripple(ui.surface(), 22, ui.border()));
+            tab.setBackground(selected ? ui.gradientRipple(ui.accent(), ui.accent2(), 24) : ui.ripple(ui.surface2(), 24, ui.border()));
+            if (selected) tab.setElevation(ui.dp(3));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(ui.dp(3), 0, ui.dp(3), 0);
+            lp.setMargins(ui.dp(3), ui.dp(2), ui.dp(3), ui.dp(2));
             tab.setLayoutParams(lp);
             tab.setClickable(true);
             tab.setOnClickListener(new View.OnClickListener() {
@@ -1789,15 +1818,17 @@ public class MainActivity extends Activity {
             + "{\"kind\":\"...\",\"value\":\"...\",\"query\":\"\",\"label\":\"...\",\"dangerous\":false,\"repeat\":1}. "
             + "Допустимые kind и value: "
             + "action — value одно из: click, doubleclick, rightclick, middleclick, scrollup, scrolldown, volumeup, volumedown, volumemute, playpause, nexttrack, prevtrack, stop, lock, unlock, sleep, hibernate, shutdown, restart, cancel_shutdown, screensaver_off, screensaver_on, keep_awake_on, keep_awake_off; "
-            + "key — value клавиша или сочетание: enter, esc, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1..f12, ctrl+c, ctrl+v, ctrl+x, ctrl+z, ctrl+s, ctrl+a, alt+tab, alt+f4, win+d, win+e, ctrl+shift+esc; "
+            + "key — value клавиша или сочетание: enter, esc, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1..f12, ctrl+c, ctrl+v, ctrl+x, ctrl+z, ctrl+s, ctrl+a, alt+tab, alt+f4, win+d, win+e, ctrl+shift+esc, win+shift+right (переместить активное окно на следующий монитор), win+shift+left (на предыдущий монитор); "
             + "type — value текст, который надо напечатать на компьютере; "
             + "app — value одно из: yandex_music, yandex_music_play, yandex_music_search, telegram, browser, youtube, youtube_search, web_search, calculator, notepad, settings; query — поисковый запрос для youtube_search, web_search или yandex_music_search (название песни или исполнителя); "
+            + "yandex_music — открыть приложение Яндекс Музыка на компьютере (используй его, если просят просто включить/открыть/запустить Яндекс Музыку, в том числе «с приложения», «в приложении»); yandex_music_play — открыть Яндекс Музыку и начать воспроизведение; yandex_music_search — ТОЛЬКО когда названа конкретная песня, исполнитель или альбом (query обязателен); "
             + "app_close — value yandex_music или telegram, чтобы закрыть приложение; "
             + "status — показать состояние ПК; clip_get — получить буфер обмена ПК; clip_send — отправить буфер обмена телефона на ПК; "
             + "say — value текст, который помощник произнесёт вслух; chat — value короткий дружелюбный ответ пользователю. "
             + "label — короткое описание действия на русском. dangerous=true только для shutdown, restart, sleep, hibernate. "
             + "repeat — сколько раз повторить действие (1..10, например «громче на пять» → volumeup, repeat 5). "
-            + "Примеры: «включи любую песню в яндекс музыке» → app, yandex_music_play; «включи песню кино» → app, yandex_music_search, query «кино»; «выключи/закрой яндекс музыку» → app_close, yandex_music; «открой ютуб» → app, youtube. "
+            + "Примеры: «включи любую песню в яндекс музыке» → app, yandex_music_play; «включи песню кино» → app, yandex_music_search, query «кино»; «включи яндекс музыку с приложения Яндекс Музыка» → app, yandex_music; «выключи/закрой яндекс музыку» → app_close, yandex_music; «открой ютуб» → app, youtube; «выведи окно на другой монитор» → key, win+shift+right; «верни окно на первый монитор» → key, win+shift+left. "
+            + "Всегда возвращай ТОЛЬКО kind из списка выше и value строго из списка — никаких своих названий вроде openApp, close_app, play_music, command. "
             + "Если просят открыть приложение, которого нет в списке app, верни kind=chat с извинением. "
             + "Если это вопрос или просто разговор — kind=chat, а в value дай короткий дружелюбный ответ по-русски (1–2 предложения).";
 
@@ -1888,13 +1919,7 @@ public class MainActivity extends Activity {
                 int end = content.lastIndexOf('}');
                 if (start < 0 || end <= start) throw new java.io.IOException("ИИ вернул непонятный ответ");
                 JSONObject obj = new JSONObject(content.substring(start, end + 1));
-                final VoiceCommands.Command cmd = new VoiceCommands.Command(
-                        obj.optString("kind", "unknown"),
-                        obj.optString("value", ""),
-                        obj.optString("label", obj.optString("kind", "Команда")),
-                        obj.optBoolean("dangerous", false),
-                        Math.max(1, Math.min(10, obj.optInt("repeat", 1))),
-                        obj.optString("query", ""));
+                final VoiceCommands.Command cmd = normalizeAiCommand(obj);
                 uiHandler.post(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
             } catch (Exception e) {
                 if (fallbackToRules) {
@@ -1915,6 +1940,66 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    /** Repairs sloppy AI output: maps alias kinds and values onto commands the app understands. */
+    private static VoiceCommands.Command normalizeAiCommand(JSONObject obj) {
+        String kind = obj.optString("kind", "unknown").trim().toLowerCase(Locale.ROOT);
+        String value = obj.optString("value", "").trim();
+        String query = obj.optString("query", "").trim();
+        String label = obj.optString("label", "").trim();
+        boolean dangerous = obj.optBoolean("dangerous", false);
+        int repeat = Math.max(1, Math.min(10, obj.optInt("repeat", 1)));
+        if (kind.equals("openapp") || kind.equals("open_app") || kind.equals("launch_app") || kind.equals("app_open") || kind.equals("open")) kind = "app";
+        if (kind.equals("closeapp") || kind.equals("close_app") || kind.equals("app_close") || kind.equals("close")) kind = "app_close";
+        if (kind.equals("play_music") || kind.equals("music_play") || kind.equals("music")) { kind = "app"; value = "yandex_music_play"; }
+        if (kind.equals("music_search") || kind.equals("search_music")) { kind = "app"; value = "yandex_music_search"; }
+        if (kind.equals("shortcut") || kind.equals("hotkey") || kind.equals("keypress") || kind.equals("press")) kind = "key";
+        if (kind.equals("reply") || kind.equals("answer") || kind.equals("talk") || kind.equals("message")) kind = "chat";
+        if (kind.equals("command")) kind = "action";
+        String lowValue = value.toLowerCase(Locale.ROOT);
+        if ((kind.equals("action") || kind.equals("key")) && (lowValue.contains("monitor") || lowValue.contains("монитор") || lowValue.contains("move_to") || lowValue.contains("another_screen"))) {
+            kind = "key";
+            value = (lowValue.contains("prev") || lowValue.contains("left") || lowValue.contains("предыдущ") || lowValue.contains("перв") || lowValue.contains("лев"))
+                    ? "win+shift+left" : "win+shift+right";
+        }
+        if (kind.equals("app") || kind.equals("app_close")) {
+            String v = value.toLowerCase(Locale.ROOT);
+            if (v.contains("яндекс") || v.contains("yandex") || v.contains("music") || v.contains("музык")) {
+                if (kind.equals("app_close")) v = "yandex_music";
+                else if (v.contains("search") || v.contains("поиск")) v = "yandex_music_search";
+                else if (v.contains("play") || v.contains("включ") || v.contains("игра") || v.contains("воспроизв")) v = "yandex_music_play";
+                else v = "yandex_music";
+            } else if (v.contains("telegram") || v.contains("телеграм")) v = "telegram";
+            else if (v.contains("youtube") || v.contains("ютуб")) v = (v.contains("search") || v.contains("поиск") || v.contains("найди")) ? "youtube_search" : "youtube";
+            else if (v.contains("web") || v.contains("google") || v.contains("гугл") || v.contains("интернет")) v = "web_search";
+            else if (v.contains("browser") || v.contains("браузер")) v = "browser";
+            else if (v.contains("calc") || v.contains("калькулятор")) v = "calculator";
+            else if (v.contains("notepad") || v.contains("блокнот")) v = "notepad";
+            else if (v.contains("settings") || v.contains("настройки") || v.contains("параметры")) v = "settings";
+            if (kind.equals("app_close") && !v.equals("yandex_music") && !v.equals("telegram")) {
+                kind = "chat";
+                value = "Закрывать это приложение я не умею.";
+            } else {
+                value = v;
+            }
+        }
+        if (kind.equals("app") && value.equals("yandex_music_search") && query.isEmpty()) value = "yandex_music";
+        if (kind.equals("key")) value = value.toLowerCase(Locale.ROOT).replace(' ', '+');
+        if (kind.equals("action")) value = value.toLowerCase(Locale.ROOT);
+        if (kind.equals("chat") && value.isEmpty()) value = label;
+        boolean known = kind.equals("app") || kind.equals("app_close") || kind.equals("key") || kind.equals("action")
+                || kind.equals("type") || kind.equals("status") || kind.equals("clip_get") || kind.equals("clip_send")
+                || kind.equals("say") || kind.equals("chat") || kind.equals("time") || kind.equals("settings")
+                || kind.equals("tab") || kind.equals("ai");
+        if (!known) {
+            if (value.isEmpty()) value = label;
+            if (value.isEmpty()) value = "Не поняла команду.";
+            kind = "chat";
+        }
+        if (kind.equals("chat") && value.isEmpty()) value = "Не поняла команду.";
+        if (label.isEmpty()) label = kind.equals("chat") ? "Ответ" : "Команда";
+        return new VoiceCommands.Command(kind, value, label, dangerous, repeat, query);
     }
 
     private void dispatchVoiceCommand(final VoiceCommands.Command cmd, final boolean fromVoice, final String sourceText) {
@@ -2203,7 +2288,7 @@ public class MainActivity extends Activity {
                 + "• Громкость: «громче», «тише на три», «без звука»\n"
                 + "• Медиа: «пауза», «следующий трек», «предыдущий трек», «стоп»\n"
                 + "• Питание: «заблокируй компьютер», «разблокируй», «спящий режим», «перезагрузи компьютер», «выключи компьютер», «отмени выключение»\n"
-                + "• Окна: «сверни все окна», «переключи окно», «закрой окно», «открой проводник», «диспетчер задач»\n"
+                + "• Окна: «сверни все окна», «переключи окно», «закрой окно», «открой проводник», «диспетчер задач», «выведи окно на другой монитор», «верни окно на первый монитор»\n"
                 + "• Ввод: «напиши привет мир», «нажми энтер», «нажми пробел», «стрелка вниз»\n"
                 + "• Мышь: «клик», «правый клик», «двойной клик», «прокрути вниз»\n"
                 + "• Буфер: «скопируй с пк», «отправь буфер на пк»\n"
@@ -2967,7 +3052,30 @@ public class MainActivity extends Activity {
         pcStateBox.setText(sb.toString());
     }
 
+    private void updateHero() {
+        if (heroStatusView != null) {
+            String msg = !connected ? "Нет связи"
+                    : (lastLatency >= 0 ? "Онлайн · " + lastLatency + " мс" : "Онлайн");
+            if (!msg.equals(heroStatusView.getText().toString())) {
+                heroStatusView.setText(msg);
+                ui.pulse(heroStatusView);
+            }
+        }
+        if (heroBadgeView != null) heroBadgeView.setText(connected ? "● ПОДКЛЮЧЕНО" : "○ НЕТ СВЯЗИ");
+        if (heroInfoView != null) {
+            String host = serverHostname == null ? "" : serverHostname.trim();
+            String state;
+            if (!connected) state = "Проверяю связь с компьютером…";
+            else if (serverBoot) state = "Экран входа Windows";
+            else if (serverLocked) state = "Экран заблокирован";
+            else if (serverForeground != null && !serverForeground.trim().isEmpty()) state = "Активно: " + serverForeground.trim();
+            else state = "Рабочий стол";
+            heroInfoView.setText(host.isEmpty() ? state : host + " · " + state);
+        }
+    }
+
     private void updateBanner() {
+        updateHero();
         if (bannerBox == null) return;
         boolean boot = serverBoot;
         boolean locked = serverLocked;
@@ -3301,6 +3409,7 @@ public class MainActivity extends Activity {
             statusView.setTextColor(ok ? ui.success() : ui.danger());
             ui.pulse(statusView);
         }
+        updateHero();
     }
 
     private void startMonitor() {

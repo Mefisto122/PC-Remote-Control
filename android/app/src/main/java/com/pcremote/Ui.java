@@ -43,22 +43,22 @@ public class Ui {
     // Palette
     // ------------------------------------------------------------------
 
-    public int bg() { return dark ? Color.rgb(9, 13, 26) : Color.rgb(243, 246, 252); }
-    public int surface() { return dark ? Color.rgb(20, 27, 46) : Color.rgb(255, 255, 255); }
-    public int surface2() { return dark ? Color.rgb(31, 41, 66) : Color.rgb(236, 241, 250); }
-    public int border() { return dark ? Color.rgb(42, 54, 84) : Color.rgb(219, 227, 240); }
-    public int text() { return dark ? Color.rgb(242, 245, 250) : Color.rgb(15, 23, 42); }
-    public int muted() { return dark ? Color.rgb(142, 156, 184) : Color.rgb(100, 116, 139); }
-    public int accent() { return dark ? Color.rgb(88, 142, 255) : Color.rgb(59, 111, 246); }
-    public int accent2() { return dark ? Color.rgb(133, 102, 255) : Color.rgb(108, 76, 241); }
+    public int bg() { return dark ? Color.rgb(6, 10, 22) : Color.rgb(240, 244, 252); }
+    public int surface() { return dark ? Color.rgb(17, 24, 44) : Color.rgb(255, 255, 255); }
+    public int surface2() { return dark ? Color.rgb(27, 37, 64) : Color.rgb(232, 239, 250); }
+    public int border() { return dark ? Color.rgb(38, 51, 86) : Color.rgb(214, 224, 240); }
+    public int text() { return dark ? Color.rgb(243, 246, 252) : Color.rgb(13, 20, 38); }
+    public int muted() { return dark ? Color.rgb(140, 154, 186) : Color.rgb(96, 112, 140); }
+    public int accent() { return dark ? Color.rgb(79, 140, 255) : Color.rgb(47, 102, 245); }
+    public int accent2() { return dark ? Color.rgb(139, 92, 246) : Color.rgb(124, 58, 237); }
     public int onAccent() { return Color.WHITE; }
-    public int success() { return dark ? Color.rgb(61, 214, 140) : Color.rgb(18, 161, 80); }
-    public int danger() { return dark ? Color.rgb(255, 99, 99) : Color.rgb(229, 72, 77); }
-    public int warning() { return dark ? Color.rgb(255, 180, 84) : Color.rgb(217, 119, 6); }
-    public int accentSoft() { return dark ? Color.rgb(27, 43, 82) : Color.rgb(231, 239, 255); }
-    public int successSoft() { return dark ? Color.rgb(20, 52, 43) : Color.rgb(223, 246, 234); }
-    public int dangerSoft() { return dark ? Color.rgb(62, 28, 34) : Color.rgb(253, 231, 232); }
-    public int rippleColor() { return dark ? Color.argb(46, 255, 255, 255) : Color.argb(34, 0, 0, 0); }
+    public int success() { return dark ? Color.rgb(52, 211, 153) : Color.rgb(16, 155, 82); }
+    public int danger() { return dark ? Color.rgb(248, 113, 113) : Color.rgb(225, 64, 72); }
+    public int warning() { return dark ? Color.rgb(251, 191, 36) : Color.rgb(217, 119, 6); }
+    public int accentSoft() { return dark ? Color.rgb(26, 42, 84) : Color.rgb(226, 236, 255); }
+    public int successSoft() { return dark ? Color.rgb(16, 50, 44) : Color.rgb(220, 246, 232); }
+    public int dangerSoft() { return dark ? Color.rgb(60, 26, 34) : Color.rgb(253, 229, 231); }
+    public int rippleColor() { return dark ? Color.argb(52, 255, 255, 255) : Color.argb(34, 0, 0, 0); }
 
     // ------------------------------------------------------------------
     // Shapes
@@ -119,10 +119,10 @@ public class Ui {
     }
 
     public TextView section(String value) {
-        TextView view = bold(value, 12.5f, muted());
-        view.setLetterSpacing(0.08f);
+        TextView view = bold(value, 12f, accent());
+        view.setLetterSpacing(0.1f);
         view.setAllCaps(true);
-        view.setPadding(dp(4), dp(16), 0, dp(8));
+        view.setPadding(dp(6), dp(18), 0, dp(8));
         return view;
     }
 
@@ -148,11 +148,16 @@ public class Ui {
     public LinearLayout card() {
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(14), dp(16), dp(14));
-        box.setBackground(rounded(surface(), 18, border(), 1));
-        box.setElevation(dp(1));
+        box.setPadding(dp(18), dp(16), dp(18), dp(16));
+        GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{
+                dark ? Color.rgb(23, 32, 58) : Color.rgb(255, 255, 255),
+                dark ? Color.rgb(13, 19, 37) : Color.rgb(245, 248, 255)});
+        shape.setCornerRadius(dp(22));
+        shape.setStroke(dp(1), border());
+        box.setBackground(shape);
+        box.setElevation(dp(2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(5), 0, dp(5));
+        lp.setMargins(0, dp(6), 0, dp(6));
         box.setLayoutParams(lp);
         return box;
     }
@@ -264,10 +269,10 @@ public class Ui {
         view.setTextSize(13);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(true);
-        view.setPadding(dp(10), dp(10), dp(10), dp(10));
+        view.setPadding(dp(12), dp(11), dp(12), dp(11));
         view.setClickable(true);
         view.setFocusable(true);
-        view.setBackground(ripple(surface(), 14, border()));
+        view.setBackground(ripple(surface2(), 20, border()));
         view.setTextColor(text());
         if (iconRes != 0) {
             view.setCompoundDrawablesWithIntrinsicBounds(iconRes, 0, 0, 0);
@@ -288,34 +293,37 @@ public class Ui {
         view.setTextSize(15);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(false);
-        view.setPadding(dp(16), dp(13), dp(16), dp(13));
-        view.setMinHeight(dp(50));
+        view.setPadding(dp(16), dp(14), dp(16), dp(14));
+        view.setMinHeight(dp(54));
         view.setClickable(true);
         view.setFocusable(true);
         int fg;
         switch (style) {
             case STYLE_PRIMARY:
-                view.setBackground(gradientRipple(accent(), accent2(), 14));
+                view.setBackground(gradientRipple(accent(), accent2(), 17));
                 fg = onAccent();
                 view.setTypeface(Typeface.DEFAULT_BOLD);
+                view.setElevation(dp(3));
                 break;
             case STYLE_DANGER:
-                view.setBackground(ripple(danger(), 14, 0));
+                view.setBackground(ripple(danger(), 17, 0));
                 fg = Color.WHITE;
                 view.setTypeface(Typeface.DEFAULT_BOLD);
+                view.setElevation(dp(2));
                 break;
             case STYLE_SUCCESS:
-                view.setBackground(ripple(success(), 14, 0));
+                view.setBackground(ripple(success(), 17, 0));
                 fg = Color.WHITE;
                 view.setTypeface(Typeface.DEFAULT_BOLD);
+                view.setElevation(dp(2));
                 break;
             case STYLE_SOFT:
-                view.setBackground(ripple(accentSoft(), 14, 0));
+                view.setBackground(ripple(accentSoft(), 17, 0));
                 fg = accent();
                 view.setTypeface(Typeface.DEFAULT_BOLD);
                 break;
             default:
-                view.setBackground(ripple(surface2(), 14, border()));
+                view.setBackground(ripple(surface2(), 17, border()));
                 fg = text();
                 break;
         }
@@ -350,32 +358,33 @@ public class Ui {
         int fg;
         switch (style) {
             case STYLE_PRIMARY:
-                tile.setBackground(gradientRipple(accent(), accent2(), 16));
+                tile.setBackground(gradientRipple(accent(), accent2(), 20));
+                tile.setElevation(dp(3));
                 fg = onAccent();
                 break;
             case STYLE_DANGER:
-                tile.setBackground(ripple(dangerSoft(), 16, 0));
+                tile.setBackground(ripple(dangerSoft(), 20, 0));
                 fg = danger();
                 break;
             case STYLE_SUCCESS:
-                tile.setBackground(ripple(successSoft(), 16, 0));
+                tile.setBackground(ripple(successSoft(), 20, 0));
                 fg = success();
                 break;
             case STYLE_SOFT:
-                tile.setBackground(ripple(accentSoft(), 16, 0));
+                tile.setBackground(ripple(accentSoft(), 20, 0));
                 fg = accent();
                 break;
             default:
-                tile.setBackground(ripple(surface(), 16, border()));
+                tile.setBackground(ripple(surface2(), 20, border()));
                 fg = text();
                 break;
         }
         ImageView icon = new ImageView(a);
         icon.setImageResource(iconRes);
         icon.setImageTintList(ColorStateList.valueOf(fg));
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(28), dp(28));
         tile.addView(icon, iconLp);
-        TextView caption = text(label, 12.5f, fg);
+        TextView caption = bold(label, 12.5f, fg);
         caption.setGravity(Gravity.CENTER);
         caption.setPadding(0, dp(7), 0, 0);
         caption.setMaxLines(2);
