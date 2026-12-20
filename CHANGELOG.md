@@ -1,5 +1,8 @@
 # Журнал изменений PC Remote Control
 
+## 5.0.1 (20.12.2026)
+- Исправлен вылет при голосовой команде на устройствах, где Android не поддерживает флаг регулярных выражений `UNICODE_CHARACTER_CLASS` (ошибка `IllegalArgumentException: UNICODE_CHARACTER_CLASS flag not supported`): границы слов заменены на явные lookaround-проверки по `\p{L}\p{N}`.
+
 ## 5.0.0 — JARVIS 5.0 (20.12.2026)
 
 ### JARVIS

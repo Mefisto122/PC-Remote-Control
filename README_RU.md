@@ -1,4 +1,4 @@
-# PC Remote Control 5.0.0 — JARVIS 5.0
+# PC Remote Control 5.0.1 — JARVIS 5.0
 
 Единая собственная система управления своим Windows-компьютером с Android-телефона (Samsung). Состоит из двух частей одного продукта:
 
