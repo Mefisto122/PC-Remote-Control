@@ -497,7 +497,7 @@ def note_activity(text: str, ok: bool = True) -> None:
     """Remember the last operations so the phone can show what the PC is doing."""
     try:
         with _activity_lock:
-            _activity.appendleft({"time": int(now()), "text": str(text)[:300], "ok": bool(ok)})
+            _activity.appendleft({"time": int(now()), "text": str(text)[:1500], "ok": bool(ok)})
     except Exception:
         pass
 
@@ -2095,6 +2095,12 @@ class Handler(BaseHTTPRequestHandler):
                 result["ok"] = True
                 result["detail"] = detail
                 return self.send_json(200, result)
+            if parsed.path == "/api/clientlog":
+                # Diagnostics sent by the Android app (voice errors, crash stack traces).
+                body = json_body(self)
+                text = str(body.get("text", ""))[:1500]
+                note_activity("APP: " + text, ok=False)
+                return self.send_json(200, {"ok": True})
             if parsed.path == "/api/windows_password":
                 body = json_body(self)
                 password = str(body.get("password", ""))

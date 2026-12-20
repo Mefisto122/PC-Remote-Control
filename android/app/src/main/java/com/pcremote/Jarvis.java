@@ -151,7 +151,7 @@ public class Jarvis {
         List<String> parts = new ArrayList<>();
         if (p.isEmpty()) return parts;
         // Commas / semicolons / "потом" / "затем" / "после этого" / "и" as separate commands.
-        String[] raw = p.split("(?iu)\\s*(?:,|;|\\s+а\\s+потом\\s+|\\s+и\\s+потом\\s+|\\s+потом\\s+|\\s+и\\s+затем\\s+|\\s+затем\\s+|\\s+после\\s+этого\\s+|\\s+и\\s+)\\s*");
+        String[] raw = Pattern.compile("\\s*(?:,|;|\\s+а\\s+потом\\s+|\\s+и\\s+потом\\s+|\\s+потом\\s+|\\s+и\\s+затем\\s+|\\s+затем\\s+|\\s+после\\s+этого\\s+|\\s+и\\s+)\\s*", RX).split(p);
         for (String s : raw) {
             String part = s == null ? "" : s.trim();
             if (!part.isEmpty()) parts.add(part);
@@ -168,7 +168,7 @@ public class Jarvis {
         Plan plan = new Plan();
         String original = phrase == null ? "" : phrase.trim();
         // Wake word is stripped here as well (the caller normally strips it first).
-        String withoutWake = original.replaceFirst("(?iu)^(?:эй[,\\s]+)?джарвис[,\\s]+", "").trim();
+        String withoutWake = Pattern.compile("^(?:эй[,\\s]+)?джарвис[,\\s]+", RX).matcher(original).replaceFirst("").trim();
         if (!withoutWake.equals(original)) {
             original = withoutWake;
             if (original.isEmpty()) {
@@ -332,9 +332,9 @@ public class Jarvis {
         // 12. Music: generic "включи любую песню / включи музыку"
         if (has(t, "^(включи|поставь|запусти|поиграй|воспроизведи)\\s+(?:мне\\s+)?(?:любую|любой|какую нибудь|какой нибудь|что нибудь|что то|случайную|рандомную|какую-нибудь|любимую)?\\s*(?:песню|трек|композицию|музыку)\\b.*")
                 && !t.contains("яндекс") && !t.contains("yandex")) {
-            String q = t.replaceFirst("^(?:включи|поставь|запусти|поиграй|воспроизведи)\\s+", "")
-                    .replaceAll("(?U)\\b(?:мне|пожалуйста|любую|любой|какую нибудь|какой нибудь|что нибудь|что то|случайную|рандомную|песню|трек|композицию|музыку|исполнителя|группу|альбом)\\b", " ")
-                    .replaceAll("\\s+", " ").trim();
+            String q = Pattern.compile("^(?:включи|поставь|запусти|поиграй|воспроизведи)\\s+", RX).matcher(t).replaceFirst("");
+            q = Pattern.compile("\\b(?:мне|пожалуйста|любую|любой|какую нибудь|какой нибудь|что нибудь|что то|случайную|рандомную|песню|трек|композицию|музыку|исполнителя|группу|альбом)\\b", RX).matcher(q).replaceAll(" ");
+            q = q.replaceAll("\\s+", " ").trim();
             if (q.isEmpty()) return server("/api/open", json("app", "yandex_music_play"), "Включить музыку в Яндекс Музыке", false);
             return server("/api/open", obj("app", "yandex_music_search", "query", q), "Искать в Яндекс Музыке: " + q, false);
         }
@@ -421,8 +421,8 @@ public class Jarvis {
         }
         // Step louder / quieter
         int dir = 0;
-        if (t.matches("(?U).*\\b(громче|погромче|прибавь|прибавь звук|увеличь|подними|добавь звук).*")) dir = 1;
-        if (t.matches("(?U).*\\b(тише|потише|убавь|убавь звук|уменьши|сбавь|опусти|сделай тише).*")) dir = -1;
+        if (has(t, "\\b(громче|погромче|прибавь|прибавь звук|увеличь|подними|добавь звук)\\b")) dir = 1;
+        if (has(t, "\\b(тише|потише|убавь|убавь звук|уменьши|сбавь|опусти|сделай тише)\\b")) dir = -1;
         if (dir == 0) return null;
         int amount = 10;
         String digits = firstGroup(t, "(?:на|по)\\s+(\\d{1,3})\\b");
@@ -434,7 +434,7 @@ public class Jarvis {
 
     private static int wordNumber(String t) {
         String[][] words = {{"два", "2"}, {"две", "2"}, {"три", "3"}, {"четыре", "4"}, {"пять", "5"}, {"шесть", "6"}, {"семь", "7"}, {"восемь", "8"}, {"девять", "9"}, {"десять", "10"}};
-        for (String[] p : words) if (t.matches("(?U).*\\b" + p[0] + "\\b.*")) return Integer.parseInt(p[1]);
+        for (String[] p : words) if (has(t, "\\b" + p[0] + "\\b")) return Integer.parseInt(p[1]);
         return 1;
     }
 
@@ -500,9 +500,9 @@ public class Jarvis {
         String words = "первый второй третий четвертый";
         String[] w = words.split(" ");
         String[] nums = {"1", "2", "3", "4"};
-        for (int i = 0; i < w.length; i++) if (t.matches("(?U).*\\b" + w[i] + "\\b.*")) return nums[i];
-        if (t.matches("(?U).*\\bлев(ый|ом|ую|ая)?\\b.*")) return "left";
-        if (t.matches("(?U).*\\bправ(ый|ом|ую|ая)?\\b.*")) return "right";
+        for (int i = 0; i < w.length; i++) if (has(t, "\\b" + w[i] + "\\b")) return nums[i];
+        if (has(t, "\\bлев(ый|ом|ую|ая)?\\b")) return "left";
+        if (has(t, "\\bправ(ый|ом|ую|ая)?\\b")) return "right";
         return "next";
     }
 
@@ -581,7 +581,7 @@ public class Jarvis {
         else if (has(t, "^(закрой|закрыть|заверши|завершить|убей)\\s+(окно|это окно|активное окно|приложение|программу|его|ее)\\b")) { verb = "close"; action = "close"; }
 
         if (!action.isEmpty()) {
-            String rest = original.replaceFirst("(?iu)^(разверни|развернуть|максимизируй|максимизировать|раскрой|восстанови|восстановить|верни|вернуть|сверни|свернуть|минимизируй|минимизировать|спрячь|активируй|активировать|переключись на|переключись|фокус на|перейди в|перейди на|покажи окно|открой окно|выведи окно на передний план|закрой|закрыть|заверши|завершить|убей)\\s*", "").trim();
+            String rest = Pattern.compile("^(разверни|развернуть|максимизируй|максимизировать|раскрой|восстанови|восстановить|верни|вернуть|сверни|свернуть|минимизируй|минимизировать|спрячь|активируй|активировать|переключись на|переключись|фокус на|перейди в|перейди на|покажи окно|открой окно|выведи окно на передний план|закрой|закрыть|заверши|завершить|убей)\\s*", RX).matcher(original).replaceFirst("").trim();
             String app = "";
             String rn = cleanApp(rest);
             boolean generic = rn.isEmpty() || rn.matches("(окно|это окно|активное окно|приложение|программу|программа|приложение|его|ее|ее окно|его окно|окно на весь экран|на весь экран|во весь экран|из свернутого|из панели задач)");
@@ -656,7 +656,7 @@ public class Jarvis {
         }
         // File search
         if (has(t, "^(найди|поищи|поиск)\\s+(файл|папку|на компьютере|на пк|в файлах)")) {
-            String q = firstGroup(original, "(?iu)^(?:найди|поищи|поиск)\\s+(?:файл|папку|на компьютере|на пк|в файлах)?\\s*(.+)$");
+            String q = firstGroup(original, "^(?:найди|поищи|поиск)\\s+(?:файл|папку|на компьютере|на пк|в файлах)?\\s*(.+)$");
             if (!q.isEmpty()) return server("/api/files/search", json("query", q), "Найти файл: " + q, false);
         }
         // Create folder (original case is kept for the name)
@@ -671,7 +671,7 @@ public class Jarvis {
                 String p = folderPath(where);
                 if (!p.isEmpty()) { parent = p; name = in.group(1).trim(); }
             }
-            name = name.replaceFirst("(?iu)^(?:называться|с именем|под названием)\\s+", "").trim();
+            name = Pattern.compile("^(?:называться|с именем|под названием)\\s+", RX).matcher(name).replaceFirst("").trim();
             if (name.isEmpty()) return local("chat", "Как назвать папку?", "Ответ");
             JSONObject body = new JSONObject();
             try { body.put("parent", parent).put("name", name); } catch (Exception ignored) { }
@@ -840,7 +840,7 @@ public class Jarvis {
                     String name = query.isEmpty() ? value : query;
                     if (name.isEmpty()) return null;
                     JSONObject body = json("name", name);
-                    if (value.matches("(?i).*(new|нов).*")) body.put("new_instance", true);
+                    if (has(value, "(new|нов)")) body.put("new_instance", true);
                     return server("/api/apps/open", body, label.isEmpty() ? "Открыть " + name : label, false);
                 }
                 case "apps_close":

@@ -64,6 +64,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -228,6 +230,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        installCrashHandler();
         prefs = getSharedPreferences("pc_remote", MODE_PRIVATE);
         dark = prefs.getBoolean("dark_theme", true);
         ui = new Ui(this, dark);
@@ -1264,6 +1267,7 @@ public class MainActivity extends Activity {
         stopMonitor();
         screen = SCREEN_CONTROL;
         if (profile == null || client == null) { showDevices(); return; }
+        uploadPendingCrash();
 
         LinearLayout root = screenRoot();
         tabsAnimated = false;
@@ -1519,7 +1523,14 @@ public class MainActivity extends Activity {
             case 4: buildFilesTab(); break;
             case 5: buildPcTab(); break;
             case 6: buildScreenTab(); break;
-            default: buildVoiceTab(); break;
+            default:
+                try {
+                    buildVoiceTab();
+                } catch (Throwable t) {
+                    reportClientLog("VOICE_UI " + stackTrace(t));
+                    contentBox.addView(ui.text("Не удалось открыть экран голоса: " + t, 13, ui.danger()));
+                }
+                break;
         }
         ui.animateIn(contentBox);
     }
@@ -2099,13 +2110,91 @@ public class MainActivity extends Activity {
     }
 
     private void handleVoiceCommand(final String text, final boolean fromVoice) {
+        try {
+            handleVoiceCommandInner(text, fromVoice);
+        } catch (Throwable t) {
+            final String trace = stackTrace(t);
+            addLog(false, "Ошибка голоса: " + t);
+            reportClientLog("VOICE " + trace);
+            uiHandler.post(() -> {
+                if (destroyed) return;
+                if (voiceResultView != null) {
+                    voiceResultView.setText("Ошибка: " + t);
+                    voiceResultView.setTextColor(ui.danger());
+                }
+                setJarvisState("Ошибка", ui.danger());
+            });
+            try { speakReply("Произошла ошибка, сэр."); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static String stackTrace(Throwable t) {
+        try {
+            StringWriter sw = new StringWriter();
+            t.printStackTrace(new PrintWriter(sw));
+            String trace = sw.toString();
+            return trace.length() > 1400 ? trace.substring(0, 1400) : trace;
+        } catch (Throwable e) {
+            return String.valueOf(t);
+        }
+    }
+
+    /** Sends diagnostics (voice errors, crash stack traces) to the PC server activity log. */
+    private void reportClientLog(final String text) {
+        if (text == null || text.isEmpty() || client == null) return;
+        io.execute(() -> {
+            try {
+                callPost("/api/clientlog", new JSONObject().put("text", text.length() > 1400 ? text.substring(0, 1400) : text));
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private void installCrashHandler() {
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            try {
+                String trace = "CRASH " + stackTrace(throwable);
+                File file = new File(getFilesDir(), "last_crash.txt");
+                try (FileOutputStream fos = new FileOutputStream(file)) {
+                    fos.write(trace.getBytes("UTF-8"));
+                }
+            } catch (Throwable ignored) { }
+            if (previous != null) previous.uncaughtException(thread, throwable);
+        });
+    }
+
+    /** Uploads the stack trace of the previous crash (if any) once the app is connected. */
+    private void uploadPendingCrash() {
+        try {
+            final File file = new File(getFilesDir(), "last_crash.txt");
+            if (!file.exists()) return;
+            byte[] raw = new byte[(int) Math.min(file.length(), 4096)];
+            try (InputStream in = new java.io.FileInputStream(file)) {
+                int read = 0;
+                while (read < raw.length) {
+                    int n = in.read(raw, read, raw.length - read);
+                    if (n < 0) break;
+                    read += n;
+                }
+                raw = java.util.Arrays.copyOf(raw, read);
+            }
+            final String trace = new String(raw, "UTF-8");
+            file.delete();
+            if (!trace.isEmpty()) reportClientLog(trace);
+        } catch (Throwable ignored) { }
+    }
+
+    private void handleVoiceCommandInner(final String text, final boolean fromVoice) {
         // Wake word: "Джарвис, ..." — strip it; a bare "Джарвис" gets "Слушаю, сэр".
         String phrase = text == null ? "" : text.trim();
         String lower = phrase.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("эй, джарвис") || lower.startsWith("эй джарвис")) {
-            phrase = phrase.substring(phrase.indexOf("джарвис", lower.startsWith("эй, джарвис") ? 4 : 3) + 7).trim();
-        } else if (lower.startsWith("джарвис")) {
-            phrase = phrase.substring(7).trim();
+        int wakeIdx = -1;
+        if (lower.startsWith("эй, джарвис")) wakeIdx = 4;
+        else if (lower.startsWith("эй джарвис")) wakeIdx = 3;
+        else if (lower.startsWith("джарвис")) wakeIdx = 0;
+        if (wakeIdx >= 0) {
+            int cut = wakeIdx + 7;
+            phrase = cut <= phrase.length() ? phrase.substring(cut).trim() : "";
         }
         phrase = phrase.replaceFirst("^[\\s,.:;!\\-—]+", "").trim();
         if (phrase.isEmpty()) {
@@ -2255,6 +2344,27 @@ public class MainActivity extends Activity {
         setJarvisState("Выполняю…", ui.accent());
         final long started = SystemClock.elapsedRealtime();
         io.execute(() -> {
+            try {
+                runJarvisPlanOnIo(plan, fromVoice, sourceText, description, started);
+            } catch (Throwable t) {
+                reportClientLog("PLAN " + stackTrace(t));
+                final String msg = "Ошибка: " + t;
+                uiHandler.post(() -> {
+                    if (destroyed) return;
+                    addLog(false, msg);
+                    updateActionStatus(false, msg);
+                    setJarvisState("Ошибка", ui.danger());
+                    if (voiceResultView != null) {
+                        voiceResultView.setText(msg);
+                        voiceResultView.setTextColor(ui.danger());
+                    }
+                    if (fromVoice) speakReply("Произошла ошибка, сэр.");
+                });
+            }
+        });
+    }
+
+    private void runJarvisPlanOnIo(final Jarvis.Plan plan, final boolean fromVoice, final String sourceText, final String description, final long started) {
             final List<String> details = new ArrayList<>();
             String error = null;
             Jarvis.Step failed = null;
@@ -2328,7 +2438,6 @@ public class MainActivity extends Activity {
                 }
                 if (fromVoice) speakReply(line);
             });
-        });
     }
 
     private void showAiNotConfigured(boolean fromVoice) {
@@ -2353,7 +2462,7 @@ public class MainActivity extends Activity {
                 JSONObject body = new JSONObject();
                 body.put("model", model);
                 body.put("temperature", 0);
-                body.put("max_tokens", 300);
+                body.put("max_tokens", 800);
                 JSONArray messages = new JSONArray();
                 messages.put(new JSONObject().put("role", "system").put("content", AI_SYSTEM_PROMPT));
                 messages.put(new JSONObject().put("role", "user").put("content", phrase));
