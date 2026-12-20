@@ -186,7 +186,9 @@ public class MainActivity extends Activity {
     // Voice control
     private VoiceController voice;
     private TextToSpeech tts;
-    private boolean ttsReady = false;
+    private volatile boolean ttsReady = false;
+    private boolean ttsInitStarted = false;
+    private boolean ttsInitFailed = false;
     private boolean voiceListening = false;
     private boolean voiceStarting = false;
     private ImageView voiceMic;
@@ -199,13 +201,19 @@ public class MainActivity extends Activity {
     private Switch voiceContinuousSwitch;
     private Switch voiceSpeakSwitch;
     private Switch aiSwitch;
-    private boolean ttsSpeaking = false;
+    private volatile boolean ttsSpeaking = false;
     private boolean wakeListening = false;
     private boolean autoRestartVoice = false;
+    private boolean resumeVoiceOnReturn = false;
     private boolean updatingSwitches = false;
     private long voiceStartedAt = 0;
     private int voiceFastFailures = 0;
     private boolean resumeVoiceAfterDialog = false;
+    private long ttsGeneration = 0;
+    private String lastSpokenText = "";
+    private String lastVoiceCommandText = "";
+    private TextView jarvisAiBadge;
+    private TextView jarvisHistoryEmpty;
     private final Jarvis jarvis = new Jarvis();
     private final Jarvis.ContextState jarvisCtx = new Jarvis.ContextState();
     private Jarvis.Plan pendingPlan;
@@ -222,6 +230,28 @@ public class MainActivity extends Activity {
     private final List<String> connectionHistory = new ArrayList<>();
     private int lastCoreState = JarvisCoreView.STATE_IDLE;
     private int connectionLostCount = 0;
+
+    // Command centre (home) live widgets
+    private TextView dashLatencyView;
+    private TextView dashStateView;
+    private TextView dashMonitorBadge;
+    private TextView dashCpuValue;
+    private TextView dashCpuSub;
+    private TextView dashRamValue;
+    private TextView dashRamSub;
+    private TextView dashDiskValue;
+    private TextView dashDiskSub;
+    private TextView dashUptimeValue;
+    private TextView dashMonitorInfo;
+    private TextView dashMusicTitle;
+    private TextView dashMusicSub;
+    private MeterView dashCpuMeter;
+    private MeterView dashRamMeter;
+    private MeterView dashDiskMeter;
+    private LinearLayout dashWindowsBox;
+    private TextView dashActivityView;
+    private int dashGen = 0;
+    private JSONObject dashboardData;
     private final Runnable voiceRestart = new Runnable() {
         @Override public void run() {
             if (screen != SCREEN_CONTROL || currentTab != 7 || voice == null || destroyed) return;
@@ -281,6 +311,9 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         flushTyped();
         stopScreenStream();
+        // Remember an active voice session so it resumes after the user returns to the app.
+        resumeVoiceOnReturn = screen == SCREEN_CONTROL && currentTab == 7 && !destroyed
+                && (voiceListening || autoRestartVoice || wakeListening);
         stopVoice();
         if (jarvisCore != null) jarvisCore.setRunning(false);
         super.onPause();
@@ -290,16 +323,23 @@ public class MainActivity extends Activity {
         super.onResume();
         if (jarvisCore != null) jarvisCore.setRunning(true);
         if (screen == SCREEN_CONTROL && currentTab == 6 && screenView != null && client != null) startScreenStream();
+        if (resumeVoiceOnReturn && screen == SCREEN_CONTROL && currentTab == 7 && client != null && !destroyed) {
+            resumeVoiceOnReturn = false;
+            autoRestartVoice = true;
+            scheduleVoiceRestart(650);
+        }
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
+        resumeVoiceOnReturn = false;
         stopMonitor();
         stopRelay();
         stopVoice();
+        try { if (tts != null) tts.stop(); } catch (Throwable ignored) { }
         if (voice != null) voice.destroy();
         if (tts != null) {
-            try { tts.stop(); tts.shutdown(); } catch (Exception ignored) { }
+            try { tts.stop(); tts.shutdown(); } catch (Throwable ignored) { }
             tts = null;
         }
         io.shutdownNow();
@@ -307,6 +347,31 @@ public class MainActivity extends Activity {
         moveIo.shutdownNow();
         screenIo.shutdownNow();
         super.onDestroy();
+    }
+
+    /** Posts UI work and guarantees that a failure never crashes the app. */
+    private void postUi(final Runnable action) {
+        uiHandler.post(() -> {
+            if (destroyed) return;
+            try {
+                action.run();
+            } catch (Throwable t) {
+                reportClientLog("UI " + stackTrace(t));
+                try { addLog(false, "Ошибка интерфейса: " + t); } catch (Throwable ignored) { }
+            }
+        });
+    }
+
+    private void postUiDelayed(final Runnable action, long delayMs) {
+        uiHandler.postDelayed(() -> {
+            if (destroyed) return;
+            try {
+                action.run();
+            } catch (Throwable t) {
+                reportClientLog("UI " + stackTrace(t));
+                try { addLog(false, "Ошибка интерфейса: " + t); } catch (Throwable ignored) { }
+            }
+        }, delayMs);
     }
 
     @Override public void onBackPressed() {
@@ -489,7 +554,7 @@ public class MainActivity extends Activity {
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
         hero.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(16));
-        hero.setBackground(ui.gradient(ui.accent(), ui.accent2(), 22));
+        hero.setBackground(ui.heroGradient(26));
         hero.setElevation(ui.dp(3));
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         heroLp.setMargins(0, ui.dp(4), 0, ui.dp(8));
@@ -1289,7 +1354,7 @@ public class MainActivity extends Activity {
         // Header: logo + app name + connection status + settings
         LinearLayout header = ui.row();
         LinearLayout logoBox = ui.iconBox(R.drawable.ic_remote, Color.WHITE, 0, 44, 24, 14);
-        logoBox.setBackground(ui.gradient(ui.accent(), ui.accent2(), 14));
+        logoBox.setBackground(ui.heroGradient(14));
         logoBox.setElevation(ui.dp(3));
         header.addView(logoBox);
         LinearLayout titles = ui.column();
@@ -1485,6 +1550,7 @@ public class MainActivity extends Activity {
 
     private void renderTab() {
         if (contentBox == null) return;
+        stopDashboard();
         if (jarvisCore != null) jarvisCore.setRunning(false);
         stopScreenStream();
         stopVoice();
@@ -1506,6 +1572,25 @@ public class MainActivity extends Activity {
         waveView = null;
         voiceHistoryBox = null;
         jarvisCore = null;
+        jarvisAiBadge = null;
+        dashLatencyView = null;
+        dashStateView = null;
+        dashMonitorBadge = null;
+        dashCpuValue = null;
+        dashCpuSub = null;
+        dashRamValue = null;
+        dashRamSub = null;
+        dashDiskValue = null;
+        dashDiskSub = null;
+        dashUptimeValue = null;
+        dashMonitorInfo = null;
+        dashMusicTitle = null;
+        dashMusicSub = null;
+        dashCpuMeter = null;
+        dashRamMeter = null;
+        dashDiskMeter = null;
+        dashWindowsBox = null;
+        dashActivityView = null;
         mediaTrackView = null;
         mediaVolumeLabel = null;
         netInfoView = null;
@@ -1524,6 +1609,7 @@ public class MainActivity extends Activity {
         customBox = null;
         if (homeMode) {
             buildHome();
+            startDashboardPolling();
             ui.animateIn(contentBox);
             return;
         }
@@ -1561,88 +1647,400 @@ public class MainActivity extends Activity {
     // -- Home dashboard -------------------------------------------------
 
     private void buildHome() {
-        // Big connected-computer card with monitor illustration
-        LinearLayout pc = new LinearLayout(this);
-        pc.setOrientation(LinearLayout.VERTICAL);
-        pc.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
-        pc.setBackground(ui.gradient(ui.accent(), ui.accent2(), 26));
-        pc.setElevation(ui.dp(6));
-        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pcLp.setMargins(0, ui.dp(8), 0, ui.dp(4));
-        pc.setLayoutParams(pcLp);
-
+        // ---------- 1. Connected computer hero ----------
+        LinearLayout hero = ui.heroCard();
         LinearLayout top = ui.row();
         LinearLayout monitorBox = new LinearLayout(this);
         monitorBox.setGravity(Gravity.CENTER);
-        monitorBox.setBackground(ui.rounded(Color.argb(46, 255, 255, 255), 20));
+        monitorBox.setBackground(ui.rounded(ui.accentSoft(), 20));
         ImageView monitor = new ImageView(this);
         monitor.setImageResource(R.drawable.ic_monitor);
-        monitor.setImageTintList(ColorStateList.valueOf(Color.WHITE));
-        monitorBox.addView(monitor, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-        top.addView(monitorBox, new LinearLayout.LayoutParams(ui.dp(76), ui.dp(76)));
+        monitor.setImageTintList(ColorStateList.valueOf(ui.accent()));
+        monitorBox.addView(monitor, new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
+        top.addView(monitorBox, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(58)));
         LinearLayout texts = ui.column();
         texts.setPadding(ui.dp(14), 0, 0, 0);
-        pcCardName = ui.bold(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name, 20, Color.WHITE);
+        pcCardName = ui.display(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name, 24, ui.text());
         pcCardName.setSingleLine(true);
         pcCardName.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(pcCardName);
-        pcCardOs = ui.text("Windows · определение…", 12.5f, Color.argb(215, 255, 255, 255));
+        pcCardOs = ui.text("Windows · определение…", 12.5f, ui.muted());
         pcCardOs.setPadding(0, ui.dp(2), 0, 0);
         texts.addView(pcCardOs);
         top.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        pc.addView(top);
+        pcCardBadge = ui.badge("● ONLINE", ui.success(), ui.successSoft());
+        top.addView(pcCardBadge);
+        hero.addView(top);
 
         LinearLayout chips = ui.row();
         chips.setPadding(0, ui.dp(14), 0, 0);
-        pcCardBadge = ui.badge("● ONLINE", Color.WHITE, Color.argb(46, 255, 255, 255));
-        chips.addView(pcCardBadge);
+        dashLatencyView = ui.badge("— мс", ui.accent(), ui.accentSoft());
+        chips.addView(dashLatencyView);
         View gap = new View(this);
         gap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
         chips.addView(gap);
-        pcCardInfo = ui.badge("— мс", Color.WHITE, Color.argb(46, 255, 255, 255));
-        chips.addView(pcCardInfo);
-        View gap2 = new View(this);
-        gap2.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
-        chips.addView(gap2);
-        heroInfoView = ui.text("Проверяю состояние компьютера…", 12.5f, Color.argb(215, 255, 255, 255));
+        dashStateView = ui.badge("ПРОВЕРКА", ui.muted(), ui.surface2());
+        chips.addView(dashStateView);
+        heroInfoView = ui.text("Проверяю состояние компьютера…", 12.5f, ui.muted());
         heroInfoView.setSingleLine(true);
         heroInfoView.setEllipsize(TextUtils.TruncateAt.END);
+        heroInfoView.setPadding(ui.dp(10), 0, 0, 0);
         chips.addView(heroInfoView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        pc.addView(chips);
-        contentBox.addView(pc);
+        hero.addView(chips);
+        contentBox.addView(hero);
         updateHero();
 
-        contentBox.addView(ui.section("Быстрый доступ"));
+        // ---------- 2. JARVIS quick button ----------
+        LinearLayout jarvisBtn = new LinearLayout(this);
+        jarvisBtn.setOrientation(LinearLayout.HORIZONTAL);
+        jarvisBtn.setGravity(Gravity.CENTER_VERTICAL);
+        jarvisBtn.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
+        jarvisBtn.setBackground(ui.heroRipple(28));
+        jarvisBtn.setElevation(ui.dp(4));
+        LinearLayout.LayoutParams jbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        jbLp.setMargins(0, ui.dp(6), 0, ui.dp(6));
+        jarvisBtn.setLayoutParams(jbLp);
+        LinearLayout jIcon = new LinearLayout(this);
+        jIcon.setGravity(Gravity.CENTER);
+        jIcon.setBackground(ui.rounded(Color.argb(56, 255, 255, 255), 18));
+        ImageView micIcon = new ImageView(this);
+        micIcon.setImageResource(R.drawable.ic_mic);
+        micIcon.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        jIcon.addView(micIcon, new LinearLayout.LayoutParams(ui.dp(26), ui.dp(26)));
+        jarvisBtn.addView(jIcon, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
+        LinearLayout jTexts = ui.column();
+        jTexts.setPadding(ui.dp(14), 0, 0, 0);
+        jTexts.addView(ui.bold("ДЖАРВИС", 18, Color.WHITE));
+        jTexts.addView(ui.text("Скажите команду — открою, переключу, озвучу", 12, Color.argb(215, 255, 255, 255)));
+        jarvisBtn.addView(jTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView jArrow = new ImageView(this);
+        jArrow.setImageResource(R.drawable.ic_next);
+        jArrow.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        jarvisBtn.addView(jArrow, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+        jarvisBtn.setOnClickListener(v -> openTab(7));
+        ui.pressable(jarvisBtn);
+        contentBox.addView(jarvisBtn);
+
+        // ---------- 3. Live system state ----------
+        contentBox.addView(ui.section("Состояние компьютера"));
+        LinearLayout sys = ui.card();
+        LinearLayout metrics = ui.row();
+        metrics.setGravity(Gravity.TOP);
+        LinearLayout cpuCol = ui.column();
+        cpuCol.addView(ui.text("ПРОЦЕССОР", 10.5f, ui.muted()));
+        dashCpuValue = ui.display("—", 26, ui.text());
+        cpuCol.addView(dashCpuValue);
+        dashCpuMeter = ui.meter(0, ui.accent());
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8));
+        mLp.setMargins(0, ui.dp(6), 0, ui.dp(4));
+        cpuCol.addView(dashCpuMeter, mLp);
+        dashCpuSub = ui.text("нет данных", 11, ui.muted());
+        cpuCol.addView(dashCpuSub);
+        ui.addWeighted(metrics, cpuCol, 1f);
+
+        LinearLayout ramCol = ui.column();
+        ramCol.addView(ui.text("ПАМЯТЬ", 10.5f, ui.muted()));
+        dashRamValue = ui.display("—", 26, ui.text());
+        ramCol.addView(dashRamValue);
+        dashRamMeter = ui.meter(0, ui.accent2());
+        ramCol.addView(dashRamMeter, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)));
+        dashRamSub = ui.text("нет данных", 11, ui.muted());
+        dashRamSub.setPadding(0, ui.dp(4), 0, 0);
+        ramCol.addView(dashRamSub);
+        ui.addWeighted(metrics, ramCol, 1f);
+
+        LinearLayout diskCol = ui.column();
+        diskCol.addView(ui.text("ДИСК C:", 10.5f, ui.muted()));
+        dashDiskValue = ui.display("—", 26, ui.text());
+        diskCol.addView(dashDiskValue);
+        dashDiskMeter = ui.meter(0, ui.teal());
+        diskCol.addView(dashDiskMeter, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)));
+        dashDiskSub = ui.text("нет данных", 11, ui.muted());
+        dashDiskSub.setPadding(0, ui.dp(4), 0, 0);
+        diskCol.addView(dashDiskSub);
+        ui.addWeighted(metrics, diskCol, 1f);
+        sys.addView(metrics);
+        sys.addView(ui.divider());
+        LinearLayout monLine = ui.row();
+        LinearLayout monIcon = ui.iconBox(R.drawable.ic_monitor, ui.teal(), ui.tealSoft(), 34, 17, 11);
+        monLine.addView(monIcon);
+        dashMonitorInfo = ui.text("Мониторы: нет данных", 13, ui.text());
+        dashMonitorInfo.setPadding(ui.dp(10), 0, 0, 0);
+        monLine.addView(dashMonitorInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dashMonitorBadge = ui.badge("—", ui.muted(), ui.surface2());
+        monLine.addView(dashMonitorBadge);
+        sys.addView(monLine);
+        LinearLayout upLine = ui.row();
+        upLine.setPadding(0, ui.dp(10), 0, 0);
+        LinearLayout upIcon = ui.iconBox(R.drawable.ic_bolt, ui.warning(), ui.amberSoft(), 34, 17, 11);
+        upLine.addView(upIcon);
+        dashUptimeValue = ui.text("Включён: нет данных", 13, ui.text());
+        dashUptimeValue.setPadding(ui.dp(10), 0, 0, 0);
+        upLine.addView(dashUptimeValue, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sys.addView(upLine);
+        contentBox.addView(sys);
+
+        // ---------- 4. Now playing ----------
+        contentBox.addView(ui.section("Сейчас играет"));
+        LinearLayout music = ui.card();
+        LinearLayout mRow = ui.row();
+        LinearLayout mIcon = ui.iconBox(R.drawable.ic_play, ui.accent(), ui.accentSoft(), 46, 22, 16);
+        mRow.addView(mIcon);
+        LinearLayout mTexts = ui.column();
+        mTexts.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+        dashMusicTitle = ui.bold("Нет данных", 15, ui.text());
+        dashMusicTitle.setSingleLine(true);
+        dashMusicTitle.setEllipsize(TextUtils.TruncateAt.END);
+        mTexts.addView(dashMusicTitle);
+        dashMusicSub = ui.text("Запустите музыку на ПК — покажу трек", 12, ui.muted());
+        dashMusicSub.setSingleLine(true);
+        dashMusicSub.setEllipsize(TextUtils.TruncateAt.END);
+        mTexts.addView(dashMusicSub);
+        mRow.addView(mTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        music.addView(mRow);
+        LinearLayout mBtns = ui.row();
+        mBtns.setPadding(0, ui.dp(10), 0, 0);
+        TextView prev = ui.secondary("◀", 0);
+        prev.setOnClickListener(v -> { key("prevtrack"); postUiDelayed(() -> { if (dashGen > 0) startDashboardPolling(); }, 700); });
+        ui.addWeighted(mBtns, prev, 1f);
+        TextView pp = ui.primary("Пауза / Пуск", 0);
+        pp.setOnClickListener(v -> { key("playpause"); postUiDelayed(() -> { if (dashGen > 0) startDashboardPolling(); }, 700); });
+        ui.addWeighted(mBtns, pp, 1.4f);
+        TextView next = ui.secondary("▶", 0);
+        next.setOnClickListener(v -> { key("nexttrack"); postUiDelayed(() -> { if (dashGen > 0) startDashboardPolling(); }, 700); });
+        ui.addWeighted(mBtns, next, 1f);
+        music.addView(mBtns);
+        contentBox.addView(music);
+
+        // ---------- 5. Active windows ----------
+        contentBox.addView(ui.section("Активные приложения"));
+        LinearLayout winCard = ui.card();
+        dashWindowsBox = ui.column();
+        dashWindowsBox.addView(ui.text("Загружаю список окон…", 13, ui.muted()));
+        winCard.addView(dashWindowsBox);
+        contentBox.addView(winCard);
+
+        // ---------- 6. Quick actions ----------
+        contentBox.addView(ui.section("Быстрые действия"));
+        LinearLayout quickRow = ui.row();
+        LinearLayout lockTile = ui.tile(R.drawable.ic_lock, "Заблокировать", Ui.STYLE_SOFT);
+        lockTile.setOnClickListener(v -> action("lock"));
+        ui.addWeighted(quickRow, lockTile, 1f);
+        LinearLayout shotTile = ui.tile(R.drawable.ic_screen, "Скриншот", Ui.STYLE_TEAL);
+        shotTile.setOnClickListener(v -> action("screenshot"));
+        ui.addWeighted(quickRow, shotTile, 1f);
+        LinearLayout unlockTile = ui.tile(R.drawable.ic_unlock, "Разблокировать", Ui.STYLE_SUCCESS);
+        unlockTile.setOnClickListener(v -> action("unlock"));
+        ui.addWeighted(quickRow, unlockTile, 1f);
+        contentBox.addView(quickRow);
+
+        // ---------- 7. Sections grid ----------
+        contentBox.addView(ui.section("Разделы"));
         addFeatureRow(
                 featureTile("Мышь", "Тачпад и клики", R.drawable.ic_mouse, ui.accent(), ui.accentSoft(), () -> openTab(0)),
                 featureTile("Клавиатура", "Текст и клавиши", R.drawable.ic_keyboard, ui.accent2(), ui.violetSoft(), () -> openTab(1)));
         addFeatureRow(
-                featureTile("Файлы", "Передача на ПК", R.drawable.ic_folder, ui.teal(), ui.tealSoft(), () -> openTab(4)),
-                featureTile("Голос", "Джарвис и команды", R.drawable.ic_mic, ui.accent(), ui.accentSoft(), () -> openTab(7)));
-        addFeatureRow(
-                featureTile("Питание", "Сон и выключение", R.drawable.ic_power, ui.warning(), ui.dangerSoft(), () -> openTab(3)),
-                featureTile("Разблокировка", "Вход в Windows", R.drawable.ic_unlock, ui.success(), ui.successSoft(), () -> action("unlock")));
-        addFeatureRow(
                 featureTile("Медиа", "Музыка и громкость", R.drawable.ic_play, ui.teal(), ui.tealSoft(), () -> openTab(2)),
-                featureTile("Мониторы", "Окна и экраны", R.drawable.ic_monitor, ui.accent(), ui.accentSoft(), () -> openTab(8)));
+                featureTile("Питание", "Сон и выключение", R.drawable.ic_power, ui.warning(), ui.amberSoft(), () -> openTab(3)));
+        addFeatureRow(
+                featureTile("Файлы", "Передача на ПК", R.drawable.ic_folder, ui.teal(), ui.tealSoft(), () -> openTab(4)),
+                featureTile("Компьютер", "Состояние ПК и вход", R.drawable.ic_computer, ui.accent(), ui.accentSoft(), () -> openTab(5)));
+        addFeatureRow(
+                featureTile("Мониторы", "Окна и экраны", R.drawable.ic_monitor, ui.accent(), ui.accentSoft(), () -> openTab(8)),
+                featureTile("Экран ПК", "Трансляция и клики", R.drawable.ic_screen, ui.accent2(), ui.violetSoft(), () -> openTab(6)));
         addFeatureRow(
                 featureTile("Сеть", "Связь и задержка", R.drawable.ic_link, ui.teal(), ui.tealSoft(), () -> openTab(9)),
-                featureTile("Экран ПК", "Трансляция", R.drawable.ic_screen, ui.accent2(), ui.violetSoft(), () -> openTab(6)));
-        addFeatureRow(
-                featureTile("Журнал", "История действий", R.drawable.ic_history, ui.accent2(), ui.violetSoft(), () -> showLogDialog()),
-                featureTile("Ещё", "ПК, настройки, профиль", R.drawable.ic_more, ui.muted(), ui.surface2(), () -> showMoreDialog()));
+                featureTile("Журнал", "История действий", R.drawable.ic_history, ui.accent2(), ui.violetSoft(), () -> showLogDialog()));
+    }
 
-        contentBox.addView(ui.section("Быстрые действия"));
-        LinearLayout quick = ui.card();
-        LinearLayout quickRow = ui.row();
-        TextView lockBtn = ui.secondary("Заблокировать ПК", R.drawable.ic_lock);
-        lockBtn.setOnClickListener(v -> action("lock"));
-        ui.addWeighted(quickRow, lockBtn, 1f);
-        TextView shotBtn = ui.tealButton("Скриншот", R.drawable.ic_screen);
-        shotBtn.setOnClickListener(v -> action("screenshot"));
-        ui.addWeighted(quickRow, shotBtn, 1f);
-        quick.addView(quickRow);
-        contentBox.addView(quick);
+    // -- Command centre live data ---------------------------------------
+
+    private void stopDashboard() {
+        dashGen++;
+    }
+
+    private void startDashboardPolling() {
+        final int gen = ++dashGen;
+        pollDashboard(gen, 120);
+    }
+
+    private void pollDashboard(final int gen, long delayMs) {
+        uiHandler.postDelayed(() -> {
+            if (destroyed || gen != dashGen || screen != SCREEN_CONTROL || !homeMode || client == null) return;
+            io.execute(() -> {
+                long t0 = SystemClock.elapsedRealtime();
+                JSONObject payload = null;
+                String err = "";
+                try {
+                    payload = callGet("/api/dashboard");
+                } catch (Exception e) {
+                    err = ApiClient.friendlyError(e);
+                }
+                final long ms = SystemClock.elapsedRealtime() - t0;
+                final JSONObject data = payload;
+                final String error = err;
+                postUi(() -> {
+                    if (gen != dashGen || screen != SCREEN_CONTROL || !homeMode) return;
+                    if (data != null) {
+                        lastLatency = ms;
+                        recordLatency((int) ms);
+                        dashboardData = data;
+                        applyDashboard(data);
+                    } else if (dashWindowsBox != null && dashWindowsBox.getChildCount() > 0
+                            && dashWindowsBox.getChildAt(0) instanceof TextView) {
+                        ((TextView) dashWindowsBox.getChildAt(0)).setText("Список окон недоступен: " + error);
+                    }
+                    pollDashboard(gen, 5000);
+                });
+            });
+        }, delayMs);
+    }
+
+    private void applyDashboard(JSONObject d) {
+        serverHostname = d.optString("hostname", serverHostname);
+        serverVersion = d.optString("version", serverVersion);
+        JSONObject st = d.optJSONObject("status");
+        if (st != null) {
+            serverStatus = st;
+            serverBoot = st.optBoolean("boot", false);
+            serverLocked = st.optBoolean("locked", false);
+            JSONObject fg = st.optJSONObject("foreground");
+            serverForeground = fg == null ? "" : fg.optString("title", "");
+        }
+        if (dashStateView != null) {
+            String state = serverBoot ? "ЭКРАН ВХОДА" : serverLocked ? "ЗАБЛОКИРОВАН" : "РАБОЧИЙ СТОЛ";
+            dashStateView.setText(state);
+            dashStateView.setTextColor(serverBoot || serverLocked ? ui.warning() : ui.success());
+            dashStateView.setBackground(ui.rounded(serverBoot || serverLocked ? ui.amberSoft() : ui.successSoft(), 20));
+        }
+        if (dashLatencyView != null && lastLatency >= 0) dashLatencyView.setText(lastLatency + " мс");
+
+        // --- system stats ---
+        JSONObject s = d.optJSONObject("stats");
+        if (s != null) {
+            String os = s.optString("os", "");
+            if (!os.isEmpty()) serverOs = os;
+            boolean cpuKnown = !s.isNull("cpu_percent");
+            double cpu = s.optDouble("cpu_percent", 0);
+            if (dashCpuValue != null) {
+                dashCpuValue.setText(cpuKnown ? Math.round(cpu) + "%" : "—");
+                dashCpuValue.setTextColor(cpuKnown && cpu >= 85 ? ui.danger() : ui.text());
+            }
+            if (dashCpuMeter != null) dashCpuMeter.setPercent(cpuKnown ? (int) Math.round(cpu) : 0);
+            if (dashCpuSub != null) {
+                int cores = s.optInt("cpu_count", 0);
+                dashCpuSub.setText(cores > 0 ? cores + " ядер" : "нет данных");
+            }
+            boolean memKnown = !s.isNull("mem_percent") && s.optLong("mem_total") > 0;
+            double mem = s.optDouble("mem_percent", 0);
+            if (dashRamValue != null) dashRamValue.setText(memKnown ? Math.round(mem) + "%" : "—");
+            if (dashRamMeter != null) dashRamMeter.setPercent(memKnown ? (int) Math.round(mem) : 0);
+            if (dashRamSub != null) {
+                dashRamSub.setText(memKnown
+                        ? formatSize(s.optLong("mem_used")) + " из " + formatSize(s.optLong("mem_total"))
+                        : "нет данных");
+            }
+            boolean diskKnown = s.optLong("disk_total") > 0;
+            if (diskKnown) {
+                long total = s.optLong("disk_total");
+                long free = s.optLong("disk_free");
+                int used = (int) Math.round((total - free) * 100.0 / total);
+                if (dashDiskValue != null) dashDiskValue.setText(used + "%");
+                if (dashDiskMeter != null) dashDiskMeter.setPercent(used);
+                if (dashDiskSub != null) dashDiskSub.setText("свободно " + formatSize(free));
+            } else {
+                if (dashDiskValue != null) dashDiskValue.setText("—");
+                if (dashDiskSub != null) dashDiskSub.setText("нет данных");
+            }
+            if (dashUptimeValue != null) {
+                dashUptimeValue.setText(s.isNull("uptime") ? "Включён: нет данных" : "Включён: " + formatUptime(s.optLong("uptime")));
+            }
+        }
+
+        // --- monitors ---
+        JSONArray monitors = d.optJSONArray("monitors");
+        int activeMonitor = d.optInt("active_monitor", 0);
+        if (monitors != null && dashMonitorInfo != null) {
+            if (monitors.length() == 0) {
+                dashMonitorInfo.setText("Мониторы: нет данных");
+                if (dashMonitorBadge != null) dashMonitorBadge.setText("—");
+            } else {
+                JSONObject active = null;
+                for (int i = 0; i < monitors.length(); i++) {
+                    JSONObject m = monitors.optJSONObject(i);
+                    if (m != null && m.optInt("index", -1) == activeMonitor) { active = m; break; }
+                }
+                if (active == null) active = monitors.optJSONObject(0);
+                if (active != null) {
+                    dashMonitorInfo.setText("Активный монитор " + active.optInt("index", 1) + " · "
+                            + active.optInt("width") + "×" + active.optInt("height")
+                            + (active.optBoolean("primary", false) ? " · основной" : ""));
+                }
+                if (dashMonitorBadge != null) dashMonitorBadge.setText("всего " + monitors.length());
+            }
+        }
+
+        // --- media ---
+        JSONObject media = d.optJSONObject("media");
+        if (dashMusicTitle != null) {
+            if (media != null && media.optBoolean("available", false)) {
+                String title = media.optString("title", "");
+                String artist = media.optString("artist", "");
+                String app = media.optString("app", "");
+                boolean playing = media.optBoolean("playing", false);
+                if (title.isEmpty()) title = app.isEmpty() ? "Воспроизведение" : app;
+                dashMusicTitle.setText((playing ? "▶ " : "") + title);
+                StringBuilder sub = new StringBuilder();
+                if (!artist.isEmpty()) sub.append(artist);
+                if (!app.isEmpty()) sub.append(sub.length() > 0 ? " · " : "").append(app);
+                if (sub.length() == 0) sub.append(media.optString("detail", ""));
+                dashMusicSub.setText(sub.toString());
+            } else {
+                dashMusicTitle.setText("Нет данных");
+                dashMusicSub.setText(media != null && !media.optString("detail", "").isEmpty()
+                        ? media.optString("detail", "") : "Запустите музыку на ПК — покажу трек");
+            }
+        }
+
+        // --- active windows ---
+        JSONArray windows = d.optJSONArray("windows");
+        if (dashWindowsBox != null) {
+            dashWindowsBox.removeAllViews();
+            if (windows == null || windows.length() == 0) {
+                dashWindowsBox.addView(ui.text("Открытых окон не найдено", 13, ui.muted()));
+            } else {
+                int shown = 0;
+                for (int i = 0; i < windows.length() && shown < 5; i++) {
+                    JSONObject w = windows.optJSONObject(i);
+                    if (w == null) continue;
+                    final String title = w.optString("title", "");
+                    if (title.isEmpty()) continue;
+                    if (shown > 0) dashWindowsBox.addView(ui.divider());
+                    shown++;
+                    boolean fg = w.optBoolean("foreground", false);
+                    LinearLayout row = ui.row();
+                    row.setPadding(0, ui.dp(2), 0, ui.dp(2));
+                    row.addView(ui.iconBox(R.drawable.ic_computer,
+                            fg ? ui.accent() : ui.muted(), fg ? ui.accentSoft() : ui.surface2(), 34, 17, 11));
+                    LinearLayout col = ui.column();
+                    col.setPadding(ui.dp(12), 0, 0, 0);
+                    TextView t = ui.bold(title.length() > 40 ? title.substring(0, 40) + "…" : title, 13.5f, ui.text());
+                    t.setSingleLine(true);
+                    t.setEllipsize(TextUtils.TruncateAt.END);
+                    col.addView(t);
+                    col.addView(ui.text((fg ? "● активно · " : "") + w.optString("process", ""), 11.5f, fg ? ui.accent() : ui.muted()));
+                    row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    row.setOnClickListener(v -> windowOp(title, "action", "focus"));
+                    ui.pressable(row);
+                    dashWindowsBox.addView(row);
+                }
+                if (shown == 0) dashWindowsBox.addView(ui.text("Открытых окон не найдено", 13, ui.muted()));
+            }
+        }
+
+        setConnection(true, "Онлайн · " + lastLatency + " мс" + statusSuffix());
+        updateHero();
+        updateBanner();
     }
 
     private LinearLayout featureTile(String title, String subtitle, int iconRes, int tint, int tintBg, final Runnable onClick) {
@@ -1770,8 +2168,11 @@ public class MainActivity extends Activity {
         uiHandler.removeCallbacks(voiceRestart);
         autoRestartVoice = false;
         wakeListening = false;
-        if (voice != null) voice.stop();
+        if (voice != null) {
+            try { voice.abort(); } catch (Throwable ignored) { }
+        }
         voiceListening = false;
+        voiceStarting = false;
         stopVoicePulse();
         if (!ttsSpeaking) setCoreState(JarvisCoreView.STATE_IDLE);
         if (voiceStateView != null) {
@@ -1779,6 +2180,39 @@ public class MainActivity extends Activity {
             voiceStateView.setTextColor(ui.muted());
         }
         if (voiceMic != null) voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 60));
+    }
+
+    /** Stops the assistant voice immediately and releases the "speaking" state. */
+    private void stopSpeaking() {
+        ttsGeneration++;
+        ttsSpeaking = false;
+        pendingSpeech = "";
+        try { if (tts != null) tts.stop(); } catch (Throwable ignored) { }
+        setCoreState(autoRestartVoice || wakeListening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
+        if (voiceStateView != null) {
+            voiceStateView.setText(autoRestartVoice || wakeListening ? "Слушаю…" : "Голос остановлен");
+            voiceStateView.setTextColor(ui.muted());
+        }
+        if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+            scheduleVoiceRestart(350);
+        }
+    }
+
+    /** Repeats the last recognized phrase (useful if the answer was missed). */
+    private void repeatLastCommand() {
+        String text = lastVoiceCommandText;
+        if (text == null || text.trim().isEmpty()) {
+            if (voiceStateView != null) {
+                voiceStateView.setText("Пока нечего повторить — скажите команду");
+                voiceStateView.setTextColor(ui.muted());
+            }
+            return;
+        }
+        if (voiceResultView != null) {
+            voiceResultView.setText("Повтор: «" + text + "»");
+            voiceResultView.setTextColor(ui.text());
+        }
+        handleVoiceCommand(text, true);
     }
 
     private void stopVoicePulse() {
@@ -1809,6 +2243,19 @@ public class MainActivity extends Activity {
     }
 
     private void startVoice() {
+        try {
+            startVoiceInner();
+        } catch (Throwable t) {
+            reportClientLog("VOICE_START " + stackTrace(t));
+            voiceStarting = false;
+            if (voiceStateView != null) {
+                voiceStateView.setText("Не удалось запустить голосовой ввод. Попробуйте «Системный ввод».");
+                voiceStateView.setTextColor(ui.danger());
+            }
+        }
+    }
+
+    private void startVoiceInner() {
         if (screen != SCREEN_CONTROL || currentTab != 7 || client == null || destroyed) return;
         if (ttsSpeaking) {
             // Assistant is still talking — wait until it finishes so the mic does not hear it.
@@ -1816,81 +2263,105 @@ public class MainActivity extends Activity {
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            voiceStarting = true;
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
+            if (!voiceStarting) {
+                voiceStarting = true;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
+            }
             return;
         }
         if (voice == null) {
             voice = new VoiceController(this, new VoiceController.Listener() {
                 @Override public void onListening(boolean listening) {
-                    voiceListening = listening;
-                    if (listening) voiceStartedAt = SystemClock.elapsedRealtime();
-                    if (voiceStateView != null) {
-                        voiceStateView.setText(listening ? "Слушаю…" : "Обработка…");
-                        voiceStateView.setTextColor(listening ? ui.accent() : ui.muted());
-                    }
-                    if (!ttsSpeaking) setCoreState(listening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
-                    if (listening) startVoicePulse(); else stopVoicePulse();
-                    if (voiceMic != null) {
-                        voiceMic.setBackground(ui.gradientRipple(listening ? ui.danger() : ui.accent(), listening ? ui.danger() : ui.accent2(), 60));
+                    try {
+                        voiceListening = listening;
+                        if (listening) voiceStartedAt = SystemClock.elapsedRealtime();
+                        if (voiceStateView != null) {
+                            voiceStateView.setText(listening ? "Слушаю…" : "Обработка…");
+                            voiceStateView.setTextColor(listening ? ui.accent() : ui.muted());
+                        }
+                        if (!ttsSpeaking) setCoreState(listening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
+                        if (listening) startVoicePulse(); else stopVoicePulse();
+                        if (voiceMic != null) {
+                            voiceMic.setBackground(ui.gradientRipple(listening ? ui.danger() : ui.accent(), listening ? ui.danger() : ui.accent2(), 60));
+                        }
+                    } catch (Throwable t) {
+                        reportClientLog("VOICE_LISTEN " + stackTrace(t));
                     }
                 }
 
                 @Override public void onPartial(String text) {
-                    if (ttsSpeaking) return;
-                    if (voicePhraseView != null && text != null && !text.isEmpty()) voicePhraseView.setText("«" + text + "…»");
-                    if (text != null && !text.trim().isEmpty()) setCoreState(JarvisCoreView.STATE_RECOGNIZING);
+                    try {
+                        if (ttsSpeaking) return;
+                        if (voicePhraseView != null && text != null && !text.isEmpty()) voicePhraseView.setText("«" + text + "…»");
+                        if (text != null && !text.trim().isEmpty()) setCoreState(JarvisCoreView.STATE_RECOGNIZING);
+                    } catch (Throwable t) {
+                        reportClientLog("VOICE_PARTIAL " + stackTrace(t));
+                    }
                 }
 
                 @Override public void onRms(float rms) {
-                    if (jarvisCore != null && !ttsSpeaking) jarvisCore.setRms(rms);
+                    try {
+                        if (jarvisCore != null && !ttsSpeaking) jarvisCore.setRms(rms);
+                    } catch (Throwable ignored) { }
                 }
 
                 @Override public void onResult(String text, List<String> alternatives) {
-                    if (ttsSpeaking) return;
-                    voiceFastFailures = 0;
-                    if (text == null || text.trim().isEmpty()) {
+                    try {
+                        if (ttsSpeaking) return;
+                        voiceFastFailures = 0;
+                        if (text == null || text.trim().isEmpty()) {
+                            scheduleVoiceRestart();
+                            return;
+                        }
+                        if (voicePhraseView != null) voicePhraseView.setText("«" + text + "»");
+                        if (voiceStateView != null) {
+                            voiceStateView.setText("Команда распознана");
+                            voiceStateView.setTextColor(ui.muted());
+                        }
+                        handleVoiceCommand(text, true);
                         scheduleVoiceRestart();
-                        return;
+                    } catch (Throwable t) {
+                        reportClientLog("VOICE_RESULT " + stackTrace(t));
+                        if (voiceStateView != null) {
+                            voiceStateView.setText("Ошибка обработки команды. Попробуйте ещё раз.");
+                            voiceStateView.setTextColor(ui.danger());
+                        }
                     }
-                    if (voicePhraseView != null) voicePhraseView.setText("«" + text + "»");
-                    if (voiceStateView != null) {
-                        voiceStateView.setText("Команда распознана");
-                        voiceStateView.setTextColor(ui.muted());
-                    }
-                    handleVoiceCommand(text, true);
-                    scheduleVoiceRestart();
                 }
 
                 @Override public void onError(String message, boolean recoverable) {
-                    if (ttsSpeaking) return;
-                    long elapsed = voiceStartedAt > 0 ? SystemClock.elapsedRealtime() - voiceStartedAt : 99999;
-                    boolean quietError = message == null || message.isEmpty();
-                    boolean fastFailure = elapsed < 1300 && (quietError || message.startsWith("Не расслышал"));
-                    if (fastFailure) {
-                        voiceFastFailures++;
-                        if (voiceFastFailures >= 2) {
-                            voiceFastFailures = 0;
-                            if (voiceStateView != null) {
-                                voiceStateView.setText("Встроенное распознавание не отвечает — открываю системный ввод…");
-                                voiceStateView.setTextColor(ui.warning());
+                    try {
+                        if (ttsSpeaking) return;
+                        long elapsed = voiceStartedAt > 0 ? SystemClock.elapsedRealtime() - voiceStartedAt : 99999;
+                        boolean quietError = message == null || message.isEmpty();
+                        boolean fastFailure = elapsed < 1300 && (quietError || message.startsWith("Не расслышал"));
+                        if (fastFailure) {
+                            voiceFastFailures++;
+                            if (voiceFastFailures >= 2) {
+                                voiceFastFailures = 0;
+                                if (voiceStateView != null) {
+                                    voiceStateView.setText("Встроенное распознавание не отвечает — открываю системный ввод…");
+                                    voiceStateView.setTextColor(ui.warning());
+                                }
+                                launchSystemVoiceDialog();
+                                return;
                             }
-                            launchSystemVoiceDialog();
+                            if (voiceStateView != null) {
+                                voiceStateView.setText("Слушаю…");
+                                voiceStateView.setTextColor(ui.accent());
+                            }
+                            if (recoverable) scheduleVoiceRestart(350);
                             return;
                         }
+                        if (recoverable) voiceFastFailures = 0;
                         if (voiceStateView != null) {
-                            voiceStateView.setText("Слушаю…");
-                            voiceStateView.setTextColor(ui.accent());
+                            voiceStateView.setText(quietError ? "Слушаю…" : message);
+                            voiceStateView.setTextColor(recoverable ? ui.warning() : ui.danger());
                         }
-                        if (recoverable) scheduleVoiceRestart(350);
-                        return;
+                        if (recoverable) scheduleVoiceRestart();
+                    } catch (Throwable t) {
+                        reportClientLog("VOICE_ERROR " + stackTrace(t));
                     }
-                    if (recoverable) voiceFastFailures = 0;
-                    if (voiceStateView != null) {
-                        voiceStateView.setText(quietError ? "Слушаю…" : message);
-                        voiceStateView.setTextColor(recoverable ? ui.warning() : ui.danger());
-                    }
-                    if (recoverable) scheduleVoiceRestart();
                 }
             });
         }
@@ -1910,6 +2381,10 @@ public class MainActivity extends Activity {
     }
 
     private void toggleVoice() {
+        if (ttsSpeaking) {
+            stopSpeaking();
+            return;
+        }
         if (voiceListening) {
             autoRestartVoice = false;
             stopVoice();
@@ -2027,52 +2502,70 @@ public class MainActivity extends Activity {
     }
 
     private void initTts() {
-        if (tts != null) return;
+        if (tts != null || ttsInitStarted || destroyed) return;
+        ttsInitStarted = true;
         final String engine = preferredTtsEngine();
-        final TextToSpeech.OnInitListener listener = status -> {
-            ttsReady = status == TextToSpeech.SUCCESS;
-            if (ttsReady) {
-                try {
-                    android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build();
-                    tts.setAudioAttributes(attrs);
-                    int result = tts.setLanguage(new Locale("ru", "RU"));
-                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        tts.setLanguage(Locale.getDefault());
-                    }
-                    selectBestRussianVoice();
-                    tts.setSpeechRate(0.93f);
-                    tts.setPitch(0.9f);
-                } catch (Exception ignored) { }
+        final TextToSpeech.OnInitListener listener = status -> postUi(() -> {
+            try {
+                ttsReady = status == TextToSpeech.SUCCESS && tts != null;
+                if (!ttsReady) {
+                    ttsInitFailed = true;
+                    ttsSpeaking = false;
+                    return;
+                }
+                android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build();
+                tts.setAudioAttributes(attrs);
+                int result = tts.setLanguage(new Locale("ru", "RU"));
+                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault());
+                }
+                selectBestRussianVoice();
+                tts.setSpeechRate(0.93f);
+                tts.setPitch(0.9f);
                 if (!pendingSpeech.isEmpty()) {
                     String toSay = pendingSpeech;
                     pendingSpeech = "";
-                    try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
+                    ttsGeneration++;
+                    ttsSpeaking = true;
+                    setCoreState(JarvisCoreView.STATE_SPEAKING);
+                    tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pc-" + ttsGeneration);
+                } else {
+                    ttsSpeaking = false;
                 }
+            } catch (Throwable t) {
+                ttsReady = false;
+                ttsInitFailed = true;
+                ttsSpeaking = false;
+                reportClientLog("TTS_INIT " + stackTrace(t));
             }
-        };
+        });
         try {
             tts = engine != null ? new TextToSpeech(this, listener, engine) : new TextToSpeech(this, listener);
-        } catch (Exception e) {
-            try { tts = new TextToSpeech(this, listener); } catch (Exception ignored) { }
+        } catch (Throwable e) {
+            try { tts = new TextToSpeech(this, listener); } catch (Throwable ignored) { tts = null; }
         }
         if (tts != null) {
             try {
                 tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
                     @Override public void onStart(String utteranceId) { }
-                    @Override public void onDone(String utteranceId) { onTtsFinished(); }
-                    @Override public void onError(String utteranceId) { onTtsFinished(); }
-                    @Override public void onError(String utteranceId, int errorCode) { onTtsFinished(); }
+                    @Override public void onDone(String utteranceId) { onTtsFinished(utteranceId); }
+                    @Override public void onError(String utteranceId) { onTtsFinished(utteranceId); }
+                    @Override public void onError(String utteranceId, int errorCode) { onTtsFinished(utteranceId); }
                 });
-            } catch (Exception ignored) { }
+            } catch (Throwable ignored) { }
+        } else {
+            ttsInitFailed = true;
         }
     }
 
     /** The assistant finished talking: let the microphone listen again. */
-    private void onTtsFinished() {
-        uiHandler.post(() -> {
+    private void onTtsFinished(String utteranceId) {
+        postUi(() -> {
+            // Ignore callbacks from an utterance that was already replaced or stopped.
+            if (utteranceId != null && !utteranceId.equals("pc-" + ttsGeneration)) return;
             ttsSpeaking = false;
             setCoreState(autoRestartVoice || wakeListening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
             if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
@@ -2085,21 +2578,28 @@ public class MainActivity extends Activity {
         if (text == null || text.isEmpty()) return;
         if (!prefs.getBoolean("voice_speak", true)) return;
         String toSay = text.endsWith(".") || text.endsWith("!") || text.endsWith("?") ? text : text + ".";
+        lastSpokenText = toSay;
         // Never listen to our own voice: stop the microphone before speaking.
         if (voice != null && voiceListening) {
-            try { voice.stop(); } catch (Exception ignored) { }
+            try { voice.abort(); } catch (Throwable ignored) { }
         }
         if (tts == null) initTts();
         if (!ttsReady) {
-            pendingSpeech = toSay;
+            if (!ttsInitFailed) {
+                pendingSpeech = toSay;
+                ttsSpeaking = true;
+                setCoreState(JarvisCoreView.STATE_SPEAKING);
+            }
             return;
         }
+        ttsGeneration++;
         ttsSpeaking = true;
         setCoreState(JarvisCoreView.STATE_SPEAKING);
         try {
-            tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote");
-        } catch (Exception e) {
+            tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pc-" + ttsGeneration);
+        } catch (Throwable e) {
             ttsSpeaking = false;
+            reportClientLog("TTS_SPEAK " + stackTrace(e));
         }
     }
 
@@ -2149,13 +2649,13 @@ public class MainActivity extends Activity {
 
     private void handleVoiceCommand(final String text, final boolean fromVoice) {
         try {
+            if (text != null && !text.trim().isEmpty()) lastVoiceCommandText = text.trim();
             handleVoiceCommandInner(text, fromVoice);
         } catch (Throwable t) {
             final String trace = stackTrace(t);
             addLog(false, "Ошибка голоса: " + t);
             reportClientLog("VOICE " + trace);
-            uiHandler.post(() -> {
-                if (destroyed) return;
+            postUi(() -> {
                 if (voiceResultView != null) {
                     voiceResultView.setText("Ошибка: " + t);
                     voiceResultView.setTextColor(ui.danger());
@@ -2293,19 +2793,31 @@ public class MainActivity extends Activity {
             askAi(phrase, fromVoice, true);
             return;
         }
-        Jarvis.Plan plan = jarvis.parse(phrase, jarvisCtx);
+        Jarvis.Plan plan = parseSafely(phrase);
         executeJarvisPlan(plan, fromVoice, text, false);
+    }
+
+    /** Runs the local planner and converts any unexpected failure into a spoken message. */
+    private Jarvis.Plan parseSafely(String phrase) {
+        try {
+            return jarvis.parse(phrase, jarvisCtx);
+        } catch (Throwable t) {
+            reportClientLog("PARSE " + stackTrace(t));
+            Jarvis.Plan fallback = new Jarvis.Plan();
+            fallback.reply = "Не удалось разобрать команду, сэр. Попробуйте сформулировать иначе.";
+            return fallback;
+        }
     }
 
     /** Sets the JARVIS core visual state (thread-safe). */
     private void setCoreState(final int state) {
         lastCoreState = state;
-        uiHandler.post(() -> {
-            if (destroyed || jarvisCore == null) return;
+        postUi(() -> {
+            if (jarvisCore == null) return;
             jarvisCore.setState(state);
             if (state == JarvisCoreView.STATE_SUCCESS) {
-                uiHandler.postDelayed(() -> {
-                    if (!destroyed && jarvisCore != null && jarvisCore.getState() == JarvisCoreView.STATE_SUCCESS) {
+                postUiDelayed(() -> {
+                    if (jarvisCore != null && jarvisCore.getState() == JarvisCoreView.STATE_SUCCESS) {
                         lastCoreState = JarvisCoreView.STATE_IDLE;
                         jarvisCore.setState(JarvisCoreView.STATE_IDLE);
                     }
@@ -2323,10 +2835,12 @@ public class MainActivity extends Activity {
         else if (state.startsWith("Готов")) core = JarvisCoreView.STATE_SUCCESS;
         else if (state.startsWith("Ошибка")) core = JarvisCoreView.STATE_ERROR;
         if (!ttsSpeaking) setCoreState(core);
-        uiHandler.post(() -> {
-            if (destroyed || voiceStateView == null) return;
-            voiceStateView.setText(state);
-            voiceStateView.setTextColor(color);
+        postUi(() -> {
+            if (voiceStateView != null) {
+                voiceStateView.setText(state);
+                voiceStateView.setTextColor(color);
+            }
+            if (jarvisCore != null) jarvisCore.setStateLabel(state);
         });
     }
 
@@ -2411,8 +2925,7 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 reportClientLog("PLAN " + stackTrace(t));
                 final String msg = "Ошибка: " + t;
-                uiHandler.post(() -> {
-                    if (destroyed) return;
+                postUi(() -> {
                     addLog(false, msg);
                     updateActionStatus(false, msg);
                     setJarvisState("Ошибка", ui.danger());
@@ -2519,73 +3032,76 @@ public class MainActivity extends Activity {
         final String url = prefs.getString("ai_url", "");
         final String key = prefs.getString("ai_key", "");
         final String model = prefs.getString("ai_model", "");
-        io.execute(() -> {
-            try {
-                JSONObject body = new JSONObject();
-                body.put("model", model);
-                body.put("temperature", 0);
-                body.put("max_tokens", 800);
-                JSONArray messages = new JSONArray();
-                messages.put(new JSONObject().put("role", "system").put("content", AI_SYSTEM_PROMPT));
-                messages.put(new JSONObject().put("role", "user").put("content", phrase));
-                body.put("messages", messages);
-                byte[] payload = body.toString().getBytes("UTF-8");
-                java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-                connection.setRequestMethod("POST");
-                connection.setConnectTimeout(6000);
-                connection.setReadTimeout(18000);
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json");
-                connection.setRequestProperty("Authorization", "Bearer " + key);
-                try (OutputStream out = connection.getOutputStream()) {
-                    out.write(payload);
-                }
-                int code = connection.getResponseCode();
-                InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
-                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-                if (stream != null) {
-                    byte[] chunk = new byte[8192];
-                    int count;
-                    while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
-                    stream.close();
-                }
-                connection.disconnect();
-                String response = new String(buffer.toByteArray(), "UTF-8");
-                if (code < 200 || code >= 300) {
-                    throw new java.io.IOException("ИИ: HTTP " + code + (response.length() > 0 ? " " + response.substring(0, Math.min(120, response.length())) : ""));
-                }
-                JSONObject json = new JSONObject(response);
-                String content = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "");
-                int start = content.indexOf('{');
-                int end = content.lastIndexOf('}');
-                if (start < 0 || end <= start) throw new java.io.IOException("ИИ вернул непонятный ответ");
-                JSONObject obj = new JSONObject(content.substring(start, end + 1));
-                final Jarvis.Plan aiPlan = Jarvis.planFromAi(obj);
-                if (aiPlan != null) {
-                    uiHandler.post(() -> { if (!destroyed) executeJarvisPlan(aiPlan, fromVoice, phrase, false); });
-                } else {
-                    final VoiceCommands.Command cmd = normalizeAiCommand(obj);
-                    uiHandler.post(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
-                }
-            } catch (Exception e) {
-                if (fallbackToRules) {
-                    final Jarvis.Plan rulePlan = jarvis.parse(phrase, jarvisCtx);
-                    uiHandler.post(() -> {
-                        if (destroyed) return;
-                        executeJarvisPlan(rulePlan, fromVoice, phrase, false);
-                    });
-                    return;
-                }
-                final String msg = ApiClient.friendlyError(e);
-                uiHandler.post(() -> {
-                    if (voiceResultView != null) {
-                        voiceResultView.setText("ИИ-помощник недоступен: " + msg);
-                        voiceResultView.setTextColor(ui.danger());
+        try {
+            io.execute(() -> {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("model", model);
+                    body.put("temperature", 0);
+                    body.put("max_tokens", 800);
+                    JSONArray messages = new JSONArray();
+                    messages.put(new JSONObject().put("role", "system").put("content", AI_SYSTEM_PROMPT));
+                    messages.put(new JSONObject().put("role", "user").put("content", phrase));
+                    body.put("messages", messages);
+                    byte[] payload = body.toString().getBytes("UTF-8");
+                    java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                    connection.setRequestMethod("POST");
+                    connection.setConnectTimeout(6000);
+                    connection.setReadTimeout(18000);
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json");
+                    connection.setRequestProperty("Authorization", "Bearer " + key);
+                    try (OutputStream out = connection.getOutputStream()) {
+                        out.write(payload);
                     }
-                    if (fromVoice) speakReply("Не понял команду, и искусственный интеллект не ответил");
-                });
-            }
-        });
+                    int code = connection.getResponseCode();
+                    InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                    if (stream != null) {
+                        byte[] chunk = new byte[8192];
+                        int count;
+                        while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
+                        stream.close();
+                    }
+                    connection.disconnect();
+                    String response = new String(buffer.toByteArray(), "UTF-8");
+                    if (code < 200 || code >= 300) {
+                        throw new java.io.IOException("ИИ: HTTP " + code + (response.length() > 0 ? " " + response.substring(0, Math.min(120, response.length())) : ""));
+                    }
+                    JSONObject json = new JSONObject(response);
+                    String content = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "");
+                    int start = content.indexOf('{');
+                    int end = content.lastIndexOf('}');
+                    if (start < 0 || end <= start) throw new java.io.IOException("ИИ вернул непонятный ответ");
+                    JSONObject obj = new JSONObject(content.substring(start, end + 1));
+                    final Jarvis.Plan aiPlan = Jarvis.planFromAi(obj);
+                    if (aiPlan != null) {
+                        postUi(() -> executeJarvisPlan(aiPlan, fromVoice, phrase, false));
+                    } else {
+                        final VoiceCommands.Command cmd = normalizeAiCommand(obj);
+                        postUi(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
+                    }
+                } catch (Throwable e) {
+                    if (fallbackToRules) {
+                        // The planner must never crash the background thread: any failure becomes a plan.
+                        final Jarvis.Plan rulePlan = parseSafely(phrase);
+                        postUi(() -> executeJarvisPlan(rulePlan, fromVoice, phrase, false));
+                        return;
+                    }
+                    final String msg = ApiClient.friendlyError(e);
+                    postUi(() -> {
+                        if (voiceResultView != null) {
+                            voiceResultView.setText("ИИ-помощник недоступен: " + msg);
+                            voiceResultView.setTextColor(ui.danger());
+                        }
+                        if (fromVoice) speakReply("Не понял команду, и искусственный интеллект не ответил");
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            reportClientLog("AI_SUBMIT " + stackTrace(t));
+            if (fromVoice) speakReply("Не удалось отправить команду, сэр.");
+        }
     }
 
     /** Repairs sloppy AI output: maps alias kinds and values onto commands the app understands. */
@@ -2837,44 +3353,67 @@ public class MainActivity extends Activity {
     }
 
     private void buildVoiceTab() {
-        LinearLayout micCard = ui.card();
-        micCard.setGravity(Gravity.CENTER_HORIZONTAL);
+        // --- JARVIS hero: core, AI status, live state ---
+        LinearLayout hero = ui.heroCard();
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        LinearLayout top = ui.row();
+        LinearLayout titles = ui.column();
+        titles.addView(ui.bold("JARVIS", 22, ui.text()));
+        TextView sub = ui.text("Голосовой помощник · Windows", 12, ui.muted());
+        titles.addView(sub);
+        top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        jarvisAiBadge = ui.badge(aiConfigured() ? "● ИИ" : "○ ЛОКАЛЬНО",
+                aiConfigured() ? ui.accent() : ui.muted(), aiConfigured() ? ui.accentSoft() : ui.surface2());
+        top.addView(jarvisAiBadge);
+        hero.addView(top);
 
         jarvisCore = new JarvisCoreView(this);
-        LinearLayout.LayoutParams coreLp = new LinearLayout.LayoutParams(ui.dp(240), ui.dp(240));
-        coreLp.setMargins(0, ui.dp(4), 0, ui.dp(2));
+        LinearLayout.LayoutParams coreLp = new LinearLayout.LayoutParams(ui.dp(250), ui.dp(250));
+        coreLp.setMargins(0, ui.dp(10), 0, ui.dp(2));
         jarvisCore.setLayoutParams(coreLp);
         jarvisCore.setClickable(true);
+        jarvisCore.setContentDescription("Ядро Джарвиса — нажмите, чтобы слушать или остановить");
         jarvisCore.setOnClickListener(v -> toggleVoice());
-        jarvisCore.setState(lastCoreState);
+        jarvisCore.setState(!connected ? JarvisCoreView.STATE_OFFLINE : lastCoreState);
         jarvisCore.setRunning(true);
-        micCard.addView(jarvisCore);
+        hero.addView(jarvisCore);
 
         waveView = new WaveView(this, ui.accent());
-        LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48));
-        waveLp.setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(4));
-        micCard.addView(waveView, waveLp);
+        LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44));
+        waveLp.setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(2));
+        hero.addView(waveView, waveLp);
 
-        voiceStateView = ui.text("Ожидание команды — скажите «Джарвис»", 14, ui.muted());
+        voiceStateView = ui.bold("Ожидание команды — скажите «Джарвис»", 14.5f, ui.muted());
         voiceStateView.setGravity(Gravity.CENTER);
-        voiceStateView.setPadding(0, ui.dp(2), 0, 0);
-        micCard.addView(voiceStateView);
+        voiceStateView.setPadding(0, ui.dp(4), 0, 0);
+        hero.addView(voiceStateView);
 
-        voicePhraseView = ui.bold("", 18, ui.text());
+        voicePhraseView = ui.display("", 24, ui.text());
         voicePhraseView.setGravity(Gravity.CENTER);
         voicePhraseView.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), 0);
-        micCard.addView(voicePhraseView);
+        hero.addView(voicePhraseView);
 
-        voiceResultView = ui.text("", 13.5f, ui.muted());
+        voiceResultView = ui.text("Скажите «Джарвис» или нажмите на ядро, чтобы отдать команду.", 13.5f, ui.muted());
         voiceResultView.setGravity(Gravity.CENTER);
-        voiceResultView.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), 0);
+        voiceResultView.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(4));
         voiceResultView.setLineSpacing(ui.dp(2), 1f);
-        micCard.addView(voiceResultView);
+        hero.addView(voiceResultView);
+        contentBox.addView(hero);
 
+        LinearLayout controls = ui.card();
         TextView listenBtn = ui.primary("Слушать / Стоп", R.drawable.ic_mic);
         listenBtn.setOnClickListener(v -> toggleVoice());
-        micCard.addView(listenBtn);
+        controls.addView(listenBtn);
         LinearLayout voiceBtns = ui.row();
+        TextView stopBtn = ui.secondary("Стоп голоса", R.drawable.ic_stop);
+        stopBtn.setOnClickListener(v -> stopSpeaking());
+        ui.addWeighted(voiceBtns, stopBtn, 1f);
+        TextView repeatBtn = ui.secondary("Повторить", R.drawable.ic_refresh);
+        repeatBtn.setOnClickListener(v -> repeatLastCommand());
+        ui.addWeighted(voiceBtns, repeatBtn, 1f);
+        controls.addView(voiceBtns);
+        LinearLayout voiceBtns2 = ui.row();
         TextView cancelBtn = ui.secondary("Отменить", R.drawable.ic_stop);
         cancelBtn.setOnClickListener(v -> {
             pendingPlan = null;
@@ -2891,12 +3430,12 @@ public class MainActivity extends Activity {
                 voiceStateView.setTextColor(ui.muted());
             }
         });
-        ui.addWeighted(voiceBtns, cancelBtn, 1f);
+        ui.addWeighted(voiceBtns2, cancelBtn, 1f);
         TextView systemBtn = ui.secondary("Системный ввод", R.drawable.ic_mic);
         systemBtn.setOnClickListener(v -> launchSystemVoiceDialog());
-        ui.addWeighted(voiceBtns, systemBtn, 1f);
-        micCard.addView(voiceBtns);
-        contentBox.addView(micCard);
+        ui.addWeighted(voiceBtns2, systemBtn, 1f);
+        controls.addView(voiceBtns2);
+        contentBox.addView(controls);
 
         contentBox.addView(ui.section("История команд"));
         LinearLayout historyCard = ui.card();
@@ -2919,29 +3458,17 @@ public class MainActivity extends Activity {
                         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
                     }
                 });
-        View div0 = new View(this);
-        div0.setBackgroundColor(ui.border());
-        LinearLayout.LayoutParams d0lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
-        d0lp.setMargins(0, ui.dp(6), 0, ui.dp(6));
-        opts.addView(div0, d0lp);
+        opts.addView(ui.divider());
         voiceContinuousSwitch = addSwitchRow(opts, "Непрерывное прослушивание",
                 "Микрофон снова включается после каждой команды", prefs.getBoolean("voice_continuous", false), value -> {
                     prefs.edit().putBoolean("voice_continuous", value).apply();
                     autoRestartVoice = value;
                     if (value && !voiceListening && screen == SCREEN_CONTROL && currentTab == 7) startVoice();
                 });
-        View div = new View(this);
-        div.setBackgroundColor(ui.border());
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
-        dlp.setMargins(0, ui.dp(6), 0, ui.dp(6));
-        opts.addView(div, dlp);
+        opts.addView(ui.divider());
         voiceSpeakSwitch = addSwitchRow(opts, "Голосовые ответы",
                 "Озвучивать результат команды", prefs.getBoolean("voice_speak", true), value -> prefs.edit().putBoolean("voice_speak", value).apply());
-        View div2 = new View(this);
-        div2.setBackgroundColor(ui.border());
-        LinearLayout.LayoutParams d2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
-        d2lp.setMargins(0, ui.dp(6), 0, ui.dp(6));
-        opts.addView(div2, d2lp);
+        opts.addView(ui.divider());
         aiSwitch = addSwitchRow(opts, "ИИ-агент",
                 aiHasConfig() ? "Каждая фраза идёт в нейросеть — свободная речь и ответы голосом"
                         : "Сначала укажите адрес, модель и ключ: ⋮ → Настройки → ИИ-помощник",
@@ -2953,6 +3480,11 @@ public class MainActivity extends Activity {
                         return;
                     }
                     prefs.edit().putBoolean("ai_enabled", value).apply();
+                    if (jarvisAiBadge != null) {
+                        jarvisAiBadge.setText(aiConfigured() ? "● ИИ" : "○ ЛОКАЛЬНО");
+                        jarvisAiBadge.setTextColor(aiConfigured() ? ui.accent() : ui.muted());
+                        jarvisAiBadge.setBackground(ui.rounded(aiConfigured() ? ui.accentSoft() : ui.surface2(), 20));
+                    }
                     Toast.makeText(this, value ? "ИИ-агент включён" : "ИИ-агент выключен — работают встроенные команды", Toast.LENGTH_SHORT).show();
                 });
         contentBox.addView(opts);
@@ -2976,18 +3508,15 @@ public class MainActivity extends Activity {
 
         contentBox.addView(ui.section("Что можно сказать"));
         LinearLayout help = ui.card();
-        help.addView(ui.text("• Обращение: скажите «Джарвис» — отвечу «Слушаю, сэр» и услышу команду; можно сразу «Джарвис, включи музыку»\n"
-                + "• Приложения: «открой Telegram», «открой стим», «открой браузер», «открой калькулятор», «открой блокнот», «включи Яндекс Музыку», «включи любую песню», «включи песню кино», «закрой Яндекс Музыку», «закрой Telegram», «открой сайт vk.com», «открой Telegram в новом окне»\n"
-                + "• Окна и мониторы: «перенеси его на второй монитор», «перенеси Telegram на левый монитор», «выведи окно на другой монитор», «перенеси его на правую половину экрана», «разверни окно», «сверни окно», «восстанови окно», «закрой окно», «переключись на Telegram», «сверни все окна», «представление задач»\n"
-                + "• Составные команды: «открой Telegram, перенеси его на второй монитор, включи музыку, сделай звук потише, открой браузер и найди погоду на завтра»\n"
-                + "• Громкость: «громкость на 30 процентов», «громче», «тише на 10», «без звука», «включи звук», «звук в телеграме на 50 процентов»\n"
-                + "• Медиа: «пауза», «продолжи», «следующий трек», «предыдущий трек», «останови музыку»\n"
-                + "• Папки и файлы: «открой папку загрузки», «найди файл отчёт», «создай папку Проекты в документах», «переименуй файл … в …» и «перемести файл … в загрузки» (с подтверждением)\n"
-                + "• Настройки Windows: «параметры Windows», «настройки экрана», «настройки звука», «открой настройки Bluetooth», «настройки Wi-Fi», «диспетчер задач», «проводник»\n"
-                + "• Питание: «заблокируй компьютер», «разблокируй», «спящий режим», «перезагрузи компьютер», «выключи компьютер», «отмени выключение» — опасные действия требуют «подтверждаю»\n"
-                + "• Прочее: «сделай скриншот», «который час», «статус», «напиши привет мир», «нажми энтер», «клик», «правый клик», «копируй», «вставь», «спроси …»\n"
-                + "• Если в «Настройках» указан ИИ-помощник (адрес API, модель, ключ), фраза сначала уходит в нейросеть — она понимает свободную речь и возвращает план шагов или ответ голосом. Если ИИ недоступен, срабатывает встроенный планировщик Джарвиса.\n"
-                + "• Если Джарвис не понял, какое окно имеется в виду, он спросит — ответьте названием приложения.", 13, ui.muted()));
+        help.addView(ui.text("• Обращение: «Джарвис» — отвечу «Слушаю, сэр» и услышу команду; можно сразу «Джарвис, включи музыку»\n"
+                + "• Приложения: «открой Telegram», «открой стим», «открой браузер», «включи Яндекс Музыку», «включи любую песню», «закрой Telegram», «открой сайт vk.com»\n"
+                + "• Окна и мониторы: «перенеси его на второй монитор», «перенеси Telegram на левый монитор», «выведи окно на другой монитор», «разверни окно», «сверни окно», «переключись на Telegram», «сверни все окна»\n"
+                + "• Составные команды: «открой Telegram, перенеси его на второй монитор, включи музыку, сделай звук потише»\n"
+                + "• Громкость и медиа: «громкость на 30 процентов», «тише на 10», «без звука», «пауза», «следующий трек», «звук в телеграме на 50 процентов»\n"
+                + "• Файлы: «открой папку загрузки», «найди файл отчёт», «создай папку Проекты в документах»\n"
+                + "• Питание: «заблокируй компьютер», «спящий режим», «перезагрузи компьютер», «выключи компьютер» — опасные действия требуют «подтверждаю»\n"
+                + "• Прочее: «сделай скриншот», «который час», «статус», «напиши привет мир», «нажми энтер», «клик»\n"
+                + "• С ИИ-агентом фраза уходит в нейросеть (свободная речь); если ИИ недоступен — срабатывает встроенный планировщик.", 13, ui.muted()));
         contentBox.addView(help);
 
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
@@ -3216,8 +3745,60 @@ public class MainActivity extends Activity {
 
         contentBox.addView(ui.section("Сейчас играет"));
         LinearLayout nowCard = ui.card();
-        nowCard.addView(ui.text("Название трека, исполнитель, обложка и позиция воспроизведения: нет данных — Windows не передаёт их серверу без системного SMTC-моста. Кнопки выше управляют активным плеером на ПК, а громкость задаётся точно в процентах.", 13, ui.muted()));
+        mediaTrackView = ui.bold("Запрос данных о воспроизведении…", 15, ui.text());
+        mediaTrackView.setLineSpacing(ui.dp(3), 1f);
+        nowCard.addView(mediaTrackView);
+        LinearLayout nowBtns = ui.row();
+        nowBtns.setPadding(0, ui.dp(10), 0, 0);
+        TextView prevTrack = ui.secondary("◀ Пред.", 0);
+        prevTrack.setOnClickListener(v -> { key("prevtrack"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(nowBtns, prevTrack, 1f);
+        TextView playTrack = ui.primary("Пауза / Пуск", 0);
+        playTrack.setOnClickListener(v -> { key("playpause"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(nowBtns, playTrack, 1f);
+        TextView nextTrack = ui.secondary("След. ▶", 0);
+        nextTrack.setOnClickListener(v -> { key("nexttrack"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(nowBtns, nextTrack, 1f);
+        nowCard.addView(nowBtns);
         contentBox.addView(nowCard);
+        loadMediaInfo();
+    }
+
+    /** Loads real track metadata (Windows SMTC) for the media screen. */
+    private void loadMediaInfo() {
+        if (client == null || destroyed) return;
+        io.execute(() -> {
+            try {
+                JSONObject r = callGet("/api/media");
+                final JSONObject m = r.optJSONObject("media");
+                postUi(() -> {
+                    if (mediaTrackView == null) return;
+                    if (m == null || !m.optBoolean("available", false)) {
+                        mediaTrackView.setText("Нет данных о воспроизведении. Запустите музыку на ПК — название трека появится здесь.");
+                        mediaTrackView.setTextColor(ui.muted());
+                        return;
+                    }
+                    String title = m.optString("title", "");
+                    String artist = m.optString("artist", "");
+                    String app = m.optString("app", "");
+                    boolean playing = m.optBoolean("playing", false);
+                    StringBuilder sb = new StringBuilder();
+                    sb.append(playing ? "▶ " : "").append(title.isEmpty() ? "Воспроизведение" : title);
+                    if (!artist.isEmpty()) sb.append("\n").append(artist);
+                    if (!app.isEmpty()) sb.append("\n").append(app);
+                    mediaTrackView.setText(sb.toString());
+                    mediaTrackView.setTextColor(ui.text());
+                });
+            } catch (Exception e) {
+                final String msg = ApiClient.friendlyError(e);
+                postUi(() -> {
+                    if (mediaTrackView != null) {
+                        mediaTrackView.setText("Данные о треке недоступны: " + msg);
+                        mediaTrackView.setTextColor(ui.muted());
+                    }
+                });
+            }
+        });
     }
 
     private static JSONObject obj(Object... kv) {
@@ -4046,7 +4627,14 @@ public class MainActivity extends Activity {
         if (pcCardName != null && profile != null) {
             pcCardName.setText(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name);
         }
-        if (pcCardBadge != null) pcCardBadge.setText(connected ? "● ONLINE" : "○ OFFLINE");
+        if (pcCardBadge != null) {
+            pcCardBadge.setText(connected ? "● ONLINE" : "○ OFFLINE");
+            pcCardBadge.setTextColor(connected ? ui.success() : ui.danger());
+            pcCardBadge.setBackground(ui.rounded(connected ? ui.successSoft() : ui.dangerSoft(), 20));
+        }
+        if (dashLatencyView != null) {
+            dashLatencyView.setText(!connected ? "нет связи" : (lastLatency >= 0 ? lastLatency + " мс" : "… мс"));
+        }
         if (pcCardInfo != null) pcCardInfo.setText(!connected ? "нет связи" : (lastLatency >= 0 ? lastLatency + " мс" : "… мс"));
         if (pcCardOs != null) {
             String os = serverOs == null || serverOs.isEmpty() ? "Windows" : serverOs;
@@ -4410,6 +4998,10 @@ public class MainActivity extends Activity {
         }
         updateHero();
         if (netInfoView != null) renderNetworkInfo();
+        if (jarvisCore != null) {
+            if (!ok && !voiceListening && !ttsSpeaking) setCoreState(JarvisCoreView.STATE_OFFLINE);
+            else if (ok && jarvisCore.getState() == JarvisCoreView.STATE_OFFLINE) setCoreState(JarvisCoreView.STATE_IDLE);
+        }
     }
 
     private void startMonitor() {

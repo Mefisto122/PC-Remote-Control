@@ -78,7 +78,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "5.0.1"
+VERSION = "6.0.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -487,17 +487,68 @@ def build_ssl_context() -> ssl.SSLContext | None:
 # Windows helpers: status, power, screensaver, DPAPI, Winlogon unlock
 # --------------------------------------------------------------------------
 
-_activity: deque[dict] = deque(maxlen=40)
+_activity: deque[dict] = deque(maxlen=60)
 _activity_lock = threading.Lock()
+_ACTIVITY_FILE = CONFIG_DIR / "activity.jsonl"
+_ACTIVITY_MAX_BYTES = 192 * 1024
 _keep_awake_thread: threading.Thread | None = None
 _keep_awake_stop: threading.Event | None = None
 
 
-def note_activity(text: str, ok: bool = True) -> None:
-    """Remember the last operations so the phone can show what the PC is doing."""
+def _load_activity() -> None:
+    """Restores the activity journal after a server restart (newest entries last in the file)."""
     try:
+        if not _ACTIVITY_FILE.exists():
+            return
+        entries: list[dict] = []
+        with _ACTIVITY_FILE.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(item, dict) and item.get("text"):
+                    entries.append({"time": int(item.get("time", 0)), "text": str(item.get("text", ""))[:1500],
+                                    "ok": bool(item.get("ok", True))})
         with _activity_lock:
-            _activity.appendleft({"time": int(now()), "text": str(text)[:1500], "ok": bool(ok)})
+            _activity.clear()
+            for item in reversed(entries[-_activity.maxlen:]):
+                _activity.append(item)
+    except Exception:
+        pass
+
+
+def _save_activity_entry(entry: dict) -> None:
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with _ACTIVITY_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+        try:
+            if _ACTIVITY_FILE.stat().st_size > _ACTIVITY_MAX_BYTES:
+                with _activity_lock:
+                    recent = list(_activity)
+                tmp = _ACTIVITY_FILE.with_suffix(".jsonl.tmp")
+                with tmp.open("w", encoding="utf-8") as handle:
+                    for item in reversed(recent):
+                        handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+                os.replace(tmp, _ACTIVITY_FILE)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
+def note_activity(text: str, ok: bool = True) -> None:
+    """Remembers the last operations (in memory + on disk) so the phone can show what the PC is doing."""
+    try:
+        entry = {"time": int(now()), "text": str(text)[:1500], "ok": bool(ok)}
+        with _activity_lock:
+            _activity.appendleft(entry)
+        _save_activity_entry(entry)
     except Exception:
         pass
 
@@ -505,6 +556,9 @@ def note_activity(text: str, ok: bool = True) -> None:
 def recent_activity(limit: int = 20) -> list[dict]:
     with _activity_lock:
         return list(_activity)[:limit]
+
+
+_load_activity()
 
 
 if os.name == "nt":
@@ -1811,6 +1865,69 @@ def system_stats() -> dict:
     return result
 
 
+def media_payload() -> dict:
+    """Playback state (Windows SMTC when available) — never raises."""
+    if jarvis is None:
+        return {"available": False, "source": "none", "app": "", "title": "", "artist": "",
+                "album": "", "playing": None, "detail": "JARVIS-модуль недоступен"}
+    try:
+        return jarvis.media_info()
+    except Exception as exc:
+        return {"available": False, "source": "none", "app": "", "title": "", "artist": "",
+                "album": "", "playing": None, "detail": "Нет данных: " + str(exc)}
+
+
+def dashboard_data() -> dict:
+    """One compact payload for the Android command centre (home screen)."""
+    status = live_status()
+    stats = system_stats()
+    monitors: list = []
+    windows: list = []
+    if jarvis is not None:
+        try:
+            monitors = jarvis.list_monitors()
+        except Exception:
+            monitors = []
+        try:
+            windows = jarvis.list_windows()[:8]
+        except Exception:
+            windows = []
+    volume = None
+    if jarvis is not None:
+        try:
+            volume = jarvis.get_volume()
+        except Exception:
+            volume = None
+    # Active monitor = the monitor containing the foreground window (or the primary one).
+    active_monitor = None
+    if monitors:
+        fg_win = next((w for w in windows if w.get("foreground")), None)
+        if fg_win is not None and fg_win.get("width", 0) > 0:
+            cx = fg_win.get("left", 0) + fg_win.get("width", 0) / 2.0
+            cy = fg_win.get("top", 0) + fg_win.get("height", 0) / 2.0
+            for monitor in monitors:
+                left = monitor.get("x", 0)
+                top = monitor.get("y", 0)
+                if left <= cx < left + monitor.get("width", 0) and top <= cy < top + monitor.get("height", 0):
+                    active_monitor = monitor.get("index")
+                    break
+        if active_monitor is None:
+            active_monitor = next((m.get("index") for m in monitors if m.get("primary")), monitors[0].get("index"))
+    return {
+        "ok": True,
+        "hostname": SERVER_NAME,
+        "version": VERSION,
+        "status": status,
+        "stats": stats,
+        "monitors": monitors,
+        "active_monitor": active_monitor,
+        "windows": windows,
+        "media": media_payload(),
+        "volume": volume,
+        "activity": recent_activity(10),
+    }
+
+
 # --------------------------------------------------------------------------
 # HTTP handler
 # --------------------------------------------------------------------------
@@ -1896,6 +2013,10 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True, "status": live_status(), "activity": recent_activity(),
                     "version": VERSION, "hostname": SERVER_NAME,
                 })
+            if parsed.path == "/api/dashboard":
+                return self.send_json(200, dashboard_data())
+            if parsed.path == "/api/media":
+                return self.send_json(200, {"ok": True, "media": media_payload()})
             if parsed.path == "/api/power":
                 return self.send_json(200, {"ok": True, "power": power_state()})
             if parsed.path == "/api/stats":

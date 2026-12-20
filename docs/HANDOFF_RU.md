@@ -1,4 +1,14 @@
-# HANDOFF — передача проекта другому ИИ-агенту (JARVIS 5.0.1)
+# HANDOFF — передача проекта другому ИИ-агенту (JARVIS 6.0.0)
+
+> **Актуальная версия — 6.0.0 «JARVIS ULTIMATE».** Что изменилось относительно описания ниже (5.0.1):
+> - `VoiceController.java` переписан (главный поток, защита колбэков, поколения сессий, rate-limit запусков, `abort()`).
+> - `MainActivity`: `postUi()`/`postUiDelayed()` (безопасные UI-обновления), `parseSafely()`, TTS с поколениями, возобновление голоса после возврата в приложение, экран Jarvis с кнопками «Стоп голоса»/«Повторить» и индикатором ИИ.
+> - Дизайн-система `Ui.java` переписана (OBSIDIAN/AURORA, новые компоненты `heroCard`, `aurora`, `display`, `meter`, `infoLine`), добавлен `MeterView.java`.
+> - `JarvisCoreView.java` — 9 состояний (добавлен `STATE_OFFLINE`), без аллокаций в `onDraw`.
+> - Главный экран — Command Center на `/api/dashboard` (CPU/RAM/диск/монитор/трек/окна/быстрые действия).
+> - Сервер 6.0.0: журнал активности сохраняется в `%APPDATA%\PCRemote\activity.jsonl` и восстанавливается при старте; `GET /api/dashboard`; `GET /api/media`; `jarvis.media_info()` через Windows SMTC (`winrt-Windows.Media.Control`, fallback — активное окно плеера); `media_control` сначала пробует SMTC с проверкой.
+> - `windows/requirements.txt` и `.github/workflows/build.yml`: добавлены `winrt-*` и `--collect-all winrt`.
+> - Версии: `android/app/build.gradle` versionCode 19 / 6.0.0, `windows/server.py` VERSION 6.0.0.
 
 Документ для продолжения работы над **PC Remote Control** другим агентом (например, Codex CLI). Здесь собрано всё, что нужно знать, чтобы не переоткрывать проект заново.
 

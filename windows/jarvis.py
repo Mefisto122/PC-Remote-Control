@@ -836,18 +836,137 @@ _MEDIA_KEYS = {"playpause": "playpause", "play": "playpause", "pause": "playpaus
                "prevtrack": "prevtrack", "stop": "stop"}
 
 
+def _smtc_manager():
+    """Returns the Windows System Media Transport Controls session manager or None."""
+    try:
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+        import asyncio
+        return asyncio.run(Manager.request_async())
+    except Exception:
+        return None
+
+
+def _friendly_app_id(app_id: str) -> str:
+    raw = str(app_id or "").strip()
+    if not raw:
+        return ""
+    if raw.lower().endswith(".exe"):
+        return raw[:-4].replace("_", " ").strip()
+    if "!" in raw:
+        raw = raw.split("!", 1)[0]
+    if "_" in raw:
+        raw = raw.split("_", 1)[0]
+    if "." in raw:
+        raw = raw.rsplit(".", 1)[-1]
+    return raw.replace("_", " ").strip()
+
+
+_MEDIA_PLAYERS = ("yandex", "яндекс", "spotify", "aimp", "foobar", "vlc", "musicbee", "winamp",
+                  "media player", "itunes", "deezer", "soundcloud", "tidal", "zaycev", "boom")
+
+
+def media_info() -> dict:
+    """Current playback state from Windows SMTC (title/artist/app/status), with a foreground fallback."""
+    _require_windows()
+    info = {
+        "available": False, "source": "none", "app": "", "app_id": "",
+        "title": "", "artist": "", "album": "", "playing": None,
+        "detail": "Нет данных о воспроизведении",
+    }
+    # 1) System Media Transport Controls — real metadata from the active player.
+    try:
+        import asyncio
+
+        async def _query():
+            from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+            manager = await Manager.request_async()
+            session = manager.get_current_session()
+            if session is None:
+                return None
+            props = await session.try_get_media_properties_async()
+            playback = session.get_playback_info()
+            status = getattr(playback.playback_status, "name", str(playback.playback_status)).lower()
+            return {
+                "app_id": str(session.source_app_user_model_id or ""),
+                "title": str(getattr(props, "title", "") or ""),
+                "artist": str(getattr(props, "artist", "") or ""),
+                "album": str(getattr(props, "album_title", "") or ""),
+                "status": status,
+            }
+
+        data = asyncio.run(_query())
+        if data:
+            app_name = _friendly_app_id(data["app_id"])
+            title = data["title"].strip()
+            artist = data["artist"].strip()
+            playing = True if data["status"] == "playing" else (False if data["status"] in ("paused", "stopped") else None)
+            if title or artist:
+                info.update({
+                    "available": True, "source": "smtc", "app": app_name, "app_id": data["app_id"],
+                    "title": title, "artist": artist, "album": data["album"].strip(), "playing": playing,
+                })
+                parts = [p for p in (title, artist) if p]
+                info["detail"] = " · ".join(parts) + (f" ({app_name})" if app_name else "")
+                return info
+    except Exception:
+        pass
+    # 2) Fallback: foreground window of a known media player (honest: no track metadata).
+    try:
+        fg = _foreground_window()
+        proc = _norm(fg.get("process", ""))
+        title = str(fg.get("title", "") or "").strip()
+        if proc and any(key in proc for key in _MEDIA_PLAYERS):
+            info.update({
+                "available": True, "source": "foreground", "app": fg.get("process", ""),
+                "title": title, "playing": None,
+                "detail": "Активное окно: " + title,
+            })
+    except Exception:
+        pass
+    return info
+
+
 def media_control(action: str) -> dict:
     _require_windows()
     key = _MEDIA_KEYS.get(_norm(action))
     if not key:
         raise ValueError("Неизвестная медиа-команда")
+    labels = {"playpause": "Пауза / воспроизведение", "nexttrack": "Следующий трек",
+              "prevtrack": "Предыдущий трек", "stop": "Стоп"}
+    # Prefer the Windows media session so the result can be verified.
+    try:
+        import asyncio
+
+        async def _send():
+            from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+            manager = await Manager.request_async()
+            session = manager.get_current_session()
+            if session is None:
+                return False
+            if key == "playpause":
+                return bool(await session.try_toggle_play_pause_async())
+            if key == "nexttrack":
+                return bool(await session.try_skip_next_async())
+            if key == "prevtrack":
+                return bool(await session.try_skip_previous_async())
+            if key == "stop":
+                return bool(await session.try_stop_async())
+            return False
+
+        if asyncio.run(_send()):
+            time.sleep(0.15)
+            after = media_info()
+            state = "играет" if after.get("playing") else ("на паузе" if after.get("playing") is False else "")
+            detail = labels.get(key, key) + (f": {after.get('title', '')}".rstrip(": ") if after.get("title") else "")
+            return {"ok": True, "detail": detail, "verified": True, "state": state,
+                    "media": after}
+    except Exception:
+        pass
     if pyautogui is None:
         raise RuntimeError("pyautogui недоступен")
     pyautogui.press(key)
-    labels = {"playpause": "Отправил пауза/воспроизведение", "nexttrack": "Следующий трек",
-              "prevtrack": "Предыдущий трек", "stop": "Стоп"}
     return {"ok": True, "detail": labels.get(key, key), "verified": False,
-            "note": "Состояние воспроизведения недоступно без системного медиа-интерфейса"}
+            "note": "Медиа-сессия Windows не найдена, команда отправлена как мультимедиа-клавиша"}
 
 
 # ---------------------------------------------------------------------------

@@ -89,9 +89,14 @@ def main() -> int:
     status, awake = call(base, "POST", "/api/action", {"action": "keep_awake_off"}, token=token)
     check("keep_awake_off", status == 200 and awake.get("ok") is True, f"{status} {awake}")
 
-    status, pwd = call(base, "POST", "/api/windows_password", {"password": ""}, token=token)
-    check("windows_password clear", status == 200 and pwd.get("ok") is True and pwd.get("win_password_set") is False,
-          f"{status} {pwd}")
+    # Destructive for the real unlock agent: only run on a throwaway server/config.
+    import os
+    if os.environ.get("PCREMOTE_SMOKE_PASSWORD") == "1":
+        status, pwd = call(base, "POST", "/api/windows_password", {"password": ""}, token=token)
+        check("windows_password clear", status == 200 and pwd.get("ok") is True and pwd.get("win_password_set") is False,
+              f"{status} {pwd}")
+    else:
+        print("SKIP windows_password clear (set PCREMOTE_SMOKE_PASSWORD=1 to enable)")
 
     status, auto = call(base, "POST", "/api/autologon", {"enabled": False}, token=token)
     check("autologon needs agent", (status == 400 and auto.get("ok") is False) or (status == 200 and auto.get("ok") is True),

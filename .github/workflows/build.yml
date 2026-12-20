@@ -81,6 +81,7 @@ jobs:
             --hidden-import pycaw --hidden-import pycaw.pycaw --hidden-import pycaw.utils ^
             --hidden-import pycaw.api.endpointvolume --hidden-import pycaw.api.audioclient ^
             --collect-submodules comtypes ^
+            --collect-all winrt ^
             server.py
           pyinstaller --noconfirm --clean --onefile --console --name PCRemoteRelay --icon app.ico --paths ..\relay ..\relay\relay_server.py
 

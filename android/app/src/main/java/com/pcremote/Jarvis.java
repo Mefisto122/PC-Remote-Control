@@ -196,6 +196,17 @@ public class Jarvis {
     // ------------------------------------------------------------------
 
     public Plan parse(String phrase, ContextState ctx) {
+        // A planner failure must never escape into a worker thread and crash the app.
+        try {
+            return parseInner(phrase, ctx == null ? new ContextState() : ctx);
+        } catch (Throwable t) {
+            Plan safe = new Plan();
+            safe.reply = "Не удалось разобрать команду, сэр. Попробуйте сформулировать иначе.";
+            return safe;
+        }
+    }
+
+    private Plan parseInner(String phrase, ContextState ctx) {
         Plan plan = new Plan();
         String original = phrase == null ? "" : phrase.trim();
         // Wake word is stripped here as well (the caller normally strips it first).
