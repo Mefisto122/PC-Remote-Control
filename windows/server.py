@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "6.7.2"
+VERSION = "6.7.3"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10

@@ -220,6 +220,10 @@ public class MainActivity extends Activity {
     private volatile String lastAiError = "";
     private TextView jarvisAiBadge;
     private TextView jarvisHistoryEmpty;
+    /** JARVIS core + status line of the home screen quick button (wake word works there too). */
+    private JarvisCoreView homeCore;
+    private TextView homeVoiceHint;
+    private long lastVoiceDiagAt = 0L;
     private final Jarvis jarvis = new Jarvis();
     private final Jarvis.ContextState jarvisCtx = new Jarvis.ContextState();
     private Jarvis.Plan pendingPlan;
@@ -299,11 +303,16 @@ public class MainActivity extends Activity {
     private JSONObject dashboardData;
     private final Runnable voiceRestart = new Runnable() {
         @Override public void run() {
-            if (screen != SCREEN_CONTROL || currentTab != 7 || voice == null || destroyed) return;
+            if (!voiceScreenActive() || voice == null) return;
             if (ttsSpeaking) { uiHandler.postDelayed(voiceRestart, 350); return; }
             startVoice();
         }
     };
+
+    /** Voice listening is allowed on the Voice tab AND on the home screen (wake word works there too). */
+    private boolean voiceScreenActive() {
+        return screen == SCREEN_CONTROL && !destroyed && (currentTab == 7 || homeMode);
+    }
 
     private final StringBuilder typeBuffer = new StringBuilder();
     private final Runnable flushRunnable = new Runnable() {
@@ -407,7 +416,7 @@ public class MainActivity extends Activity {
         stopScreenStream();
         try { if (sensorManager != null) sensorManager.unregisterListener(tiltListener); } catch (Throwable ignored) { }
         // Remember an active voice session so it resumes after the user returns to the app.
-        resumeVoiceOnReturn = screen == SCREEN_CONTROL && currentTab == 7 && !destroyed
+        resumeVoiceOnReturn = (currentTab == 7 || homeMode) && voiceScreenActive()
                 && (voiceListening || autoRestartVoice || wakeListening);
         stopVoice();
         if (jarvisCore != null) jarvisCore.setRunning(false);
@@ -427,7 +436,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) { }
         if (jarvisCore != null) jarvisCore.setRunning(true);
         if (screen == SCREEN_CONTROL && currentTab == 6 && screenView != null && client != null) startScreenStream();
-        if (resumeVoiceOnReturn && screen == SCREEN_CONTROL && currentTab == 7 && client != null && !destroyed) {
+        if (resumeVoiceOnReturn && voiceScreenActive() && client != null) {
             resumeVoiceOnReturn = false;
             autoRestartVoice = true;
             scheduleVoiceRestart(650);
@@ -1917,6 +1926,8 @@ public class MainActivity extends Activity {
         waveView = null;
         voiceHistoryBox = null;
         jarvisCore = null;
+        homeCore = null;
+        homeVoiceHint = null;
         jarvisAiBadge = null;
         dashLatencyView = null;
         dashStateView = null;
@@ -1965,6 +1976,13 @@ public class MainActivity extends Activity {
             startDashboardPolling();
             prepareSlide(direction);
             ui.animateIn(contentBox);
+            // Wake word «Джарвис» also works on the home screen (not only on the Voice tab).
+            if (prefs.getBoolean("wake_enabled", true) && client != null && !ttsSpeaking) {
+                autoRestartVoice = true;
+                uiHandler.postDelayed(() -> {
+                    if (homeMode && voiceScreenActive() && !voiceListening) startVoice();
+                }, 900);
+            }
             return;
         }
         LinearLayout head = ui.row();
@@ -2067,11 +2085,16 @@ public class MainActivity extends Activity {
         JarvisCoreView jCore = new JarvisCoreView(this);
         jCore.setRunning(true);
         jCore.setContentDescription("Джарвис");
+        homeCore = jCore;
+        homeCore.setState(lastCoreState);
         jarvisBtn.addView(jCore, new LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)));
         LinearLayout jTexts = ui.column();
         jTexts.setPadding(ui.dp(14), 0, 0, 0);
         jTexts.addView(ui.bold("ДЖАРВИС", 18, Color.WHITE));
-        jTexts.addView(ui.text("Скажите команду — открою, переключу, озвучу", 12, Color.argb(215, 255, 255, 255)));
+        homeVoiceHint = ui.text("Скажите «Джарвис» — услышу и выполню", 12, Color.argb(215, 255, 255, 255));
+        homeVoiceHint.setMaxLines(3);
+        homeVoiceHint.setEllipsize(TextUtils.TruncateAt.END);
+        jTexts.addView(homeVoiceHint);
         jarvisBtn.addView(jTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         ImageView jArrow = new ImageView(this);
         jArrow.setImageResource(R.drawable.ic_next);
@@ -2555,6 +2578,7 @@ public class MainActivity extends Activity {
             voiceStateView.setText("Ожидание команды — скажите «Джарвис»");
             voiceStateView.setTextColor(ui.muted());
         }
+        if (homeVoiceHint != null) homeVoiceHint.setText("Скажите «Джарвис» — услышу и выполню");
         if (voiceMic != null) voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 60));
     }
 
@@ -2569,7 +2593,7 @@ public class MainActivity extends Activity {
             voiceStateView.setText(autoRestartVoice || wakeListening ? "Слушаю…" : "Голос остановлен");
             voiceStateView.setTextColor(ui.muted());
         }
-        if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+        if ((autoRestartVoice || wakeListening) && voiceScreenActive()) {
             scheduleVoiceRestart(350);
         }
     }
@@ -2632,15 +2656,21 @@ public class MainActivity extends Activity {
     }
 
     private void startVoiceInner() {
-        if (screen != SCREEN_CONTROL || currentTab != 7 || client == null || destroyed) return;
+        if (!voiceScreenActive() || client == null) return;
         if (ttsSpeaking) {
             // Assistant is still talking — wait until it finishes so the mic does not hear it.
             if (autoRestartVoice || wakeListening) scheduleVoiceRestart(350);
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (voiceStateView != null) {
+                voiceStateView.setText("Нужно разрешение на микрофон — нажмите «Разрешить микрофон»");
+                voiceStateView.setTextColor(ui.warning());
+            }
+            if (homeVoiceHint != null) homeVoiceHint.setText("Нужно разрешение на микрофон…");
             if (!voiceStarting) {
                 voiceStarting = true;
+                reportClientLog("VOICE_PERM request");
                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
             }
             return;
@@ -2660,6 +2690,11 @@ public class MainActivity extends Activity {
                         if (voiceMic != null) {
                             voiceMic.setBackground(ui.gradientRipple(listening ? ui.danger() : ui.accent(), listening ? ui.danger() : ui.accent2(), 60));
                         }
+                        if (homeVoiceHint != null && screen == SCREEN_CONTROL && homeMode) {
+                            if (listening) homeVoiceHint.setText(wakeListening ? "🎤 Слушаю команду…" : "🎤 Слушаю… скажите «Джарвис»");
+                            else homeVoiceHint.setText("Обработка…");
+                        }
+                        if (listening) diagVoice("VOICE_LISTENING home=" + homeMode + " tab=" + currentTab);
                     } catch (Throwable t) {
                         reportClientLog("VOICE_LISTEN " + stackTrace(t));
                     }
@@ -2668,8 +2703,11 @@ public class MainActivity extends Activity {
                 @Override public void onPartial(String text) {
                     try {
                         if (ttsSpeaking) return;
-                        if (voicePhraseView != null && text != null && !text.isEmpty()) voicePhraseView.setText("«" + text + "…»");
-                        if (text != null && !text.trim().isEmpty()) setCoreState(JarvisCoreView.STATE_RECOGNIZING);
+                        if (text != null && !text.trim().isEmpty()) {
+                            if (homeMode && !wakeListening && wakeWordEnd(text.toLowerCase(Locale.ROOT)) < 0) return;
+                            if (voicePhraseView != null) voicePhraseView.setText("«" + text + "…»");
+                            setCoreState(JarvisCoreView.STATE_RECOGNIZING);
+                        }
                     } catch (Throwable t) {
                         reportClientLog("VOICE_PARTIAL " + stackTrace(t));
                     }
@@ -2687,6 +2725,12 @@ public class MainActivity extends Activity {
                         voiceFastFailures = 0;
                         if (text == null || text.trim().isEmpty()) {
                             scheduleVoiceRestart();
+                            return;
+                        }
+                        if (homeMode && !wakeListening && wakeWordEnd(text.toLowerCase(Locale.ROOT)) < 0) {
+                            // Passive wake listening on the home screen: ordinary speech is ignored.
+                            diagVoice("VOICE_IGNORED (no wake word, home)");
+                            scheduleVoiceRestart(300);
                             return;
                         }
                         if (voicePhraseView != null) voicePhraseView.setText("«" + text + "»");
@@ -2710,23 +2754,29 @@ public class MainActivity extends Activity {
                         if (ttsSpeaking) return;
                         long elapsed = voiceStartedAt > 0 ? SystemClock.elapsedRealtime() - voiceStartedAt : 99999;
                         boolean quietError = message == null || message.isEmpty();
+                        diagVoice("VOICE_ERR " + (quietError ? "quiet" : message) + " after " + elapsed + "ms home=" + homeMode);
                         boolean fastFailure = elapsed < 1300 && (quietError || message.startsWith("Не расслышал"));
                         if (fastFailure) {
                             voiceFastFailures++;
-                            if (voiceFastFailures >= 2) {
+                            if (voiceFastFailures >= 3) {
                                 voiceFastFailures = 0;
-                                if (voiceStateView != null) {
-                                    voiceStateView.setText("Встроенное распознавание не отвечает — открываю системный ввод…");
-                                    voiceStateView.setTextColor(ui.warning());
+                                if (!homeMode) {
+                                    if (voiceStateView != null) {
+                                        voiceStateView.setText("Встроенное распознавание не отвечает — открываю системный ввод…");
+                                        voiceStateView.setTextColor(ui.warning());
+                                    }
+                                    launchSystemVoiceDialog();
+                                } else if (voiceScreenActive()) {
+                                    // Passive wake listening on home: never pop system dialogs, just back off.
+                                    scheduleVoiceRestart(2500);
                                 }
-                                launchSystemVoiceDialog();
                                 return;
                             }
-                            if (voiceStateView != null) {
+                            if (voiceStateView != null && !quietError) {
                                 voiceStateView.setText("Слушаю…");
                                 voiceStateView.setTextColor(ui.accent());
                             }
-                            if (recoverable) scheduleVoiceRestart(350);
+                            if (recoverable) scheduleVoiceRestart(quietError ? 600 : 350);
                             return;
                         }
                         if (recoverable) voiceFastFailures = 0;
@@ -2750,7 +2800,7 @@ public class MainActivity extends Activity {
 
     private void scheduleVoiceRestart(long delayMs) {
         uiHandler.removeCallbacks(voiceRestart);
-        if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+        if ((autoRestartVoice || wakeListening) && voiceScreenActive()) {
             if (ttsSpeaking) delayMs = Math.max(delayMs, 500);
             uiHandler.postDelayed(voiceRestart, delayMs);
         }
@@ -2811,7 +2861,7 @@ public class MainActivity extends Activity {
             }
             handleVoiceCommand(text, true);
         }
-        if (resumeVoiceAfterDialog && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+        if (resumeVoiceAfterDialog && voiceScreenActive()) {
             autoRestartVoice = true;
             scheduleVoiceRestart(900);
         }
@@ -2823,8 +2873,21 @@ public class MainActivity extends Activity {
         if (requestCode == REQUEST_MIC) {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             voiceStarting = false;
-            if (granted) startVoice();
-            else Toast.makeText(this, "Без разрешения на микрофон голосовое управление недоступно", Toast.LENGTH_LONG).show();
+            if (granted) {
+                reportClientLog("VOICE_PERM granted");
+                if (homeVoiceHint != null) homeVoiceHint.setText("🎤 Слушаю… скажите «Джарвис»");
+                startVoice();
+            } else {
+                autoRestartVoice = false;
+                wakeListening = false;
+                reportClientLog("VOICE_PERM denied");
+                if (voiceStateView != null) {
+                    voiceStateView.setText("Без разрешения на микрофон голосовое управление недоступно");
+                    voiceStateView.setTextColor(ui.danger());
+                }
+                if (homeVoiceHint != null) homeVoiceHint.setText("Микрофон запрещён — разрешите доступ в настройках приложения");
+                Toast.makeText(this, "Без разрешения на микрофон голосовое управление недоступно", Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -2944,7 +3007,7 @@ public class MainActivity extends Activity {
             if (utteranceId != null && !utteranceId.equals("pc-" + ttsGeneration)) return;
             ttsSpeaking = false;
             setCoreState(autoRestartVoice || wakeListening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
-            if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+            if ((autoRestartVoice || wakeListening) && voiceScreenActive()) {
                 scheduleVoiceRestart(400);
             }
         });
@@ -3034,10 +3097,7 @@ public class MainActivity extends Activity {
             addLog(false, "Ошибка голоса: " + t);
             reportClientLog("VOICE " + trace);
             postUi(() -> {
-                if (voiceResultView != null) {
-                    voiceResultView.setText("Ошибка: " + t);
-                    voiceResultView.setTextColor(ui.danger());
-                }
+                voiceOut("Ошибка: " + t, ui.danger());
                 setJarvisState("Ошибка", ui.danger());
             });
             try { speakReply("Произошла ошибка, сэр."); } catch (Throwable ignored) { }
@@ -3053,6 +3113,30 @@ public class MainActivity extends Activity {
         } catch (Throwable e) {
             return String.valueOf(t);
         }
+    }
+
+    /** Throttled voice diagnostics sent to the PC activity journal (at most one line per 20 s). */
+    private void diagVoice(String text) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastVoiceDiagAt < 20000) return;
+        lastVoiceDiagAt = now;
+        reportClientLog(text);
+    }
+
+    /**
+     * Finds the wake word in a lower-cased phrase. Recognizers sometimes spell it
+     * "жарвис", "джервис", "джарвиз" or "jarvis" — all are accepted near the start.
+     * @return index right after the wake word, or -1 when it is not present.
+     */
+    static int wakeWordEnd(String lower) {
+        if (lower == null) return -1;
+        String[] variants = {"джарвис", "джарвисс", "джарвиз", "жарвис", "джервис", "джарви", "jarvis"};
+        int best = -1;
+        for (String v : variants) {
+            int idx = lower.indexOf(v);
+            if (idx >= 0 && idx <= 12 && (best < 0 || idx + v.length() < best)) best = idx + v.length();
+        }
+        return best;
     }
 
     /** Sends diagnostics (voice errors, crash stack traces) to the PC server activity log. */
@@ -3104,23 +3188,16 @@ public class MainActivity extends Activity {
         // Wake word: "Джарвис, ..." — strip it; a bare "Джарвис" gets "Слушаю, сэр".
         String phrase = text == null ? "" : text.trim();
         String lower = phrase.toLowerCase(Locale.ROOT);
-        int wakeIdx = -1;
-        if (lower.startsWith("эй, джарвис")) wakeIdx = 4;
-        else if (lower.startsWith("эй джарвис")) wakeIdx = 3;
-        else if (lower.startsWith("джарвис")) wakeIdx = 0;
-        if (wakeIdx >= 0) {
-            int cut = wakeIdx + 7;
-            phrase = cut <= phrase.length() ? phrase.substring(cut).trim() : "";
+        int wakeEnd = wakeWordEnd(lower);
+        if (wakeEnd >= 0) {
+            phrase = wakeEnd <= phrase.length() ? phrase.substring(wakeEnd).trim() : "";
         }
         phrase = phrase.replaceFirst("^[\\s,.:;!\\-—]+", "").trim();
-        if (phrase.isEmpty()) {
+        if (phrase.isEmpty() && wakeEnd >= 0) {
             // Bare wake word: answer "Слушаю, сэр." and keep the mic open for the actual command.
             wakeListening = true;
             String reply = "Слушаю, сэр.";
-            if (voiceResultView != null) {
-                voiceResultView.setText(reply);
-                voiceResultView.setTextColor(ui.text());
-            }
+            voiceOut(reply, ui.text());
             setJarvisState("Слушаю команду…", ui.accent());
             speakReply(reply);
             if (!ttsSpeaking) scheduleVoiceRestart(300);
@@ -3137,10 +3214,7 @@ public class MainActivity extends Activity {
             }
             if (Jarvis.isCancel(phrase)) {
                 pendingPlan = null;
-                if (voiceResultView != null) {
-                    voiceResultView.setText("Отменено, сэр.");
-                    voiceResultView.setTextColor(ui.text());
-                }
+                voiceOut("Отменено, сэр.", ui.text());
                 setJarvisState("Готов", ui.muted());
                 speakReply("Отменено, сэр.");
                 return;
@@ -3153,10 +3227,7 @@ public class MainActivity extends Activity {
             autoRestartVoice = false;
             wakeListening = false;
             stopVoice();
-            if (voiceResultView != null) {
-                voiceResultView.setText("Отменено, сэр.");
-                voiceResultView.setTextColor(ui.text());
-            }
+            voiceOut("Отменено, сэр.", ui.text());
             speakReply("Отменено, сэр.");
             return;
         }
@@ -3164,10 +3235,7 @@ public class MainActivity extends Activity {
         // AI-first: when an AI assistant is configured, every phrase goes to it;
         // the built-in Jarvis planner stays as an instant fallback when AI is off or unreachable.
         if (aiConfigured()) {
-            if (voiceResultView != null) {
-                voiceResultView.setText("«" + text + "» → думаю…");
-                voiceResultView.setTextColor(ui.muted());
-            }
+            voiceOut("«" + text + "» → думаю…", ui.muted());
             askAi(phrase, fromVoice, true);
             return;
         }
@@ -3187,18 +3255,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Shows a voice status line on the Voice tab, or in the home JARVIS card when on the home screen. */
+    private void voiceOut(String msg, int color) {
+        if (voiceResultView != null) {
+            voiceResultView.setText(msg);
+            voiceResultView.setTextColor(color);
+        } else if (homeVoiceHint != null && screen == SCREEN_CONTROL && homeMode) {
+            homeVoiceHint.setText(msg);
+        }
+    }
+
     /** Sets the JARVIS core visual state (thread-safe). */
     private void setCoreState(final int state) {
         lastCoreState = state;
         postUi(() -> {
-            if (jarvisCore == null) return;
-            jarvisCore.setState(state);
+            if (jarvisCore != null) jarvisCore.setState(state);
+            if (homeCore != null) homeCore.setState(state);
             if (state == JarvisCoreView.STATE_SUCCESS) {
                 postUiDelayed(() -> {
-                    if (jarvisCore != null && jarvisCore.getState() == JarvisCoreView.STATE_SUCCESS) {
-                        lastCoreState = JarvisCoreView.STATE_IDLE;
-                        jarvisCore.setState(JarvisCoreView.STATE_IDLE);
-                    }
+                    if (lastCoreState != JarvisCoreView.STATE_SUCCESS) return;
+                    lastCoreState = JarvisCoreView.STATE_IDLE;
+                    if (jarvisCore != null && jarvisCore.getState() == JarvisCoreView.STATE_SUCCESS) jarvisCore.setState(JarvisCoreView.STATE_IDLE);
+                    if (homeCore != null && homeCore.getState() == JarvisCoreView.STATE_SUCCESS) homeCore.setState(JarvisCoreView.STATE_IDLE);
                 }, 2200);
             }
         });
@@ -3219,6 +3297,9 @@ public class MainActivity extends Activity {
                 voiceStateView.setTextColor(color);
             }
             if (jarvisCore != null) jarvisCore.setStateLabel(state);
+            if (homeVoiceHint != null && screen == SCREEN_CONTROL && homeMode && !state.startsWith("Слушаю команду")) {
+                homeVoiceHint.setText(state);
+            }
         });
     }
 
@@ -3257,10 +3338,7 @@ public class MainActivity extends Activity {
             final String msg = !plan.clarification.isEmpty() ? plan.clarification
                     : (!plan.reply.isEmpty() ? plan.reply : "Не понял команду, сэр.");
             final boolean question = !plan.clarification.isEmpty();
-            if (voiceResultView != null) {
-                voiceResultView.setText(msg);
-                voiceResultView.setTextColor(question ? ui.warning() : ui.text());
-            }
+            voiceOut(msg, question ? ui.warning() : ui.text());
             setJarvisState(question ? "Уточняю…" : "Готов", question ? ui.warning() : ui.muted());
             if (fromVoice || plan.fromAi) speakReply(msg);
             return;
@@ -3276,10 +3354,7 @@ public class MainActivity extends Activity {
             if (danger.length() > 0) {
                 pendingPlan = plan;
                 final String q = "Подтвердите действие: " + danger + ". Скажите «подтверждаю» или «отмена».";
-                if (voiceResultView != null) {
-                    voiceResultView.setText(q);
-                    voiceResultView.setTextColor(ui.warning());
-                }
+                voiceOut(q, ui.warning());
                 setJarvisState("Жду подтверждения…", ui.warning());
                 speakReply(q);
                 return;
@@ -3291,10 +3366,7 @@ public class MainActivity extends Activity {
             desc.append(s.label);
         }
         final String description = desc.toString();
-        if (voiceResultView != null) {
-            voiceResultView.setText("«" + sourceText + "» → " + description);
-            voiceResultView.setTextColor(ui.text());
-        }
+        voiceOut("«" + sourceText + "» → " + description, ui.text());
         setJarvisState("Выполняю…", ui.accent());
         final long started = SystemClock.elapsedRealtime();
         io.execute(() -> {
@@ -3786,10 +3858,7 @@ public class MainActivity extends Activity {
                         final String plainReply = reply;
                         rememberAiTurn(phrase, plainReply);
                         postUi(() -> {
-                            if (voiceResultView != null) {
-                                voiceResultView.setText(plainReply);
-                                voiceResultView.setTextColor(ui.text());
-                            }
+                            voiceOut(plainReply, ui.text());
                             setJarvisState("Готов", ui.success());
                             if (fromVoice) speakReply(plainReply);
                         });
@@ -3811,10 +3880,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     postUi(() -> {
-                        if (voiceResultView != null) {
-                            voiceResultView.setText("ИИ-помощник недоступен: " + msg);
-                            voiceResultView.setTextColor(ui.danger());
-                        }
+                        voiceOut("ИИ-помощник недоступен: " + msg, ui.danger());
                         setJarvisState("Ошибка ИИ", ui.danger());
                         if (fromVoice) speakReply("ИИ-помощник недоступен. " + msg);
                     });
@@ -4159,6 +4225,20 @@ public class MainActivity extends Activity {
         controls.addView(voiceBtns2);
         contentBox.addView(controls);
 
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            LinearLayout permCard = ui.card();
+            permCard.addView(ui.text("Микрофон выключен — «Джарвис» вас не услышит. Нажмите кнопку и разрешите доступ к микрофону.", 13, ui.warning()));
+            TextView permBtn = ui.primary("Разрешить микрофон", R.drawable.ic_mic);
+            permBtn.setOnClickListener(v -> {
+                voiceStarting = false;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
+            });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.setMargins(0, ui.dp(10), 0, 0);
+            permCard.addView(permBtn, plp);
+            contentBox.addView(permCard);
+        }
+
         contentBox.addView(ui.section("История команд"));
         LinearLayout historyCard = ui.card();
         voiceHistoryBox = ui.column();
@@ -4168,7 +4248,7 @@ public class MainActivity extends Activity {
 
         LinearLayout opts = ui.card();
         wakeWordSwitch = addSwitchRow(opts, "Активация словом «Джарвис»",
-                "На экране «Голос» микрофон слушает и ждёт «Джарвис»; после слова скажите команду",
+                "Микрофон слушает на главном экране и вкладке «Голос» и ждёт «Джарвис»; после слова скажите команду",
                 prefs.getBoolean("wake_enabled", true), value -> {
                     prefs.edit().putBoolean("wake_enabled", value).apply();
                     if (value) {
@@ -4886,7 +4966,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == VOICE_DIALOG) {
             if (resultCode == RESULT_OK) onSystemVoiceResult(data);
-            else if (resumeVoiceAfterDialog && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+            else if (resumeVoiceAfterDialog && voiceScreenActive()) {
                 autoRestartVoice = true;
                 scheduleVoiceRestart(900);
             }
