@@ -38,6 +38,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from collections import defaultdict, deque
@@ -78,7 +79,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "6.1.0"
+VERSION = "6.2.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -2257,6 +2258,43 @@ class Handler(BaseHTTPRequestHandler):
                 result["ok"] = True
                 result["detail"] = detail
                 return self.send_json(200, result)
+            if parsed.path == "/api/ai":
+                # OpenAI-compatible AI request proxied through the PC (helps when the
+                # mobile network blocks the AI provider). The API key is never logged.
+                body = json_body(self, 256 * 1024)
+                target = str(body.get("url", "")).strip()
+                key = str(body.get("key", "")).strip()
+                payload = body.get("payload")
+                method = str(body.get("method", "POST")).upper()
+                if method not in ("GET", "POST"):
+                    method = "POST"
+                if not target.startswith(("https://", "http://")):
+                    return self.fail(400, "Недопустимый адрес API ИИ")
+                if method == "POST" and not isinstance(payload, dict):
+                    return self.fail(400, "Некорректный запрос к ИИ")
+                data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if method == "POST" else None
+                req = urllib.request.Request(target, data=data, method=method, headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + key,
+                    "User-Agent": "PCRemote/" + VERSION,
+                })
+                code = 0
+                text = ""
+                try:
+                    with urllib.request.urlopen(req, timeout=25) as resp:
+                        code = resp.status
+                        text = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+                except urllib.error.HTTPError as err:
+                    code = err.code
+                    try:
+                        text = err.read(256 * 1024).decode("utf-8", "replace")
+                    except Exception:
+                        text = ""
+                except Exception as exc:
+                    note_activity("ИИ через ПК: нет доступа к API (" + str(exc)[:120] + ")", ok=False)
+                    return self.fail(502, "ПК не смог подключиться к API ИИ: " + str(exc)[:160])
+                note_activity("ИИ через ПК: HTTP " + str(code), ok=200 <= code < 300)
+                return self.send_json(200, {"ok": True, "code": code, "response": text[:2000000]})
             if parsed.path == "/api/clientlog":
                 # Diagnostics sent by the Android app (voice errors, crash stack traces).
                 body = json_body(self)

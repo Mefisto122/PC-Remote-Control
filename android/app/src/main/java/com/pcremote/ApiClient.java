@@ -193,7 +193,11 @@ public class ApiClient {
     }
 
     public String request(String method, String path, String body, String contentType) throws Exception {
-        HttpURLConnection connection = open(path, method, 5000, 15000);
+        return request(method, path, body, contentType, 15000);
+    }
+
+    public String request(String method, String path, String body, String contentType, int readTimeoutMs) throws Exception {
+        HttpURLConnection connection = open(path, method, 5000, readTimeoutMs);
         try {
             if (body != null) {
                 connection.setDoOutput(true);
@@ -257,7 +261,11 @@ public class ApiClient {
     }
 
     public JSONObject post(String path, JSONObject body) throws Exception {
-        return new JSONObject(request("POST", path, body == null ? "{}" : body.toString(), null));
+        return post(path, body, 15000);
+    }
+
+    public JSONObject post(String path, JSONObject body, int readTimeoutMs) throws Exception {
+        return new JSONObject(request("POST", path, body == null ? "{}" : body.toString(), null, readTimeoutMs));
     }
 
     public JSONObject post(String path) throws Exception {

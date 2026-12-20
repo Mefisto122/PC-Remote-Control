@@ -1093,6 +1093,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private JSONObject callPost(String path, JSONObject body, int readTimeoutMs) throws Exception {
+        try {
+            return client.post(path, body, readTimeoutMs);
+        } catch (ApiClient.ApiException e) {
+            if (e.code == 401 && refreshSession()) return client.post(path, body, readTimeoutMs);
+            throw e;
+        }
+    }
+
     private JSONObject callGet(String path) throws Exception {
         try {
             return client.get(path);
@@ -3147,22 +3156,10 @@ public class MainActivity extends Activity {
         try {
             io.execute(() -> {
                 try {
-                    java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(modelsUrl).openConnection();
-                    connection.setRequestMethod("GET");
-                    connection.setConnectTimeout(8000);
-                    connection.setReadTimeout(15000);
-                    connection.setRequestProperty("Authorization", "Bearer " + key);
-                    int code = connection.getResponseCode();
-                    InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
-                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-                    if (stream != null) {
-                        byte[] chunk = new byte[8192];
-                        int count;
-                        while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
-                        stream.close();
-                    }
-                    connection.disconnect();
-                    String response = new String(buffer.toByteArray(), "UTF-8");
+                    String[] res = aiHttp("GET", modelsUrl, key, null);
+                    int code;
+                    try { code = Integer.parseInt(res[0]); } catch (Exception ignored) { code = 0; }
+                    String response = res[1];
                     if (code < 200 || code >= 300) {
                         throw new java.io.IOException(describeAiHttpError(code, response, modelsUrl, ""));
                     }
@@ -3207,6 +3204,72 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Direct HTTP GET to an AI provider (returns {code, body}). */
+    private static String[] directHttpGet(String target, String bearer) throws Exception {
+        java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(target).openConnection();
+        connection.setRequestMethod("GET");
+        connection.setConnectTimeout(8000);
+        connection.setReadTimeout(15000);
+        connection.setRequestProperty("Authorization", "Bearer " + bearer);
+        int code = connection.getResponseCode();
+        InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        if (stream != null) {
+            byte[] chunk = new byte[8192];
+            int count;
+            while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
+            stream.close();
+        }
+        connection.disconnect();
+        return new String[]{String.valueOf(code), new String(buffer.toByteArray(), "UTF-8")};
+    }
+
+    /** Direct HTTP POST of a JSON payload to an AI provider (returns {code, body}). */
+    private static String[] directHttpPost(String target, String bearer, byte[] payload) throws Exception {
+        java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(target).openConnection();
+        connection.setRequestMethod("POST");
+        connection.setConnectTimeout(6000);
+        connection.setReadTimeout(18000);
+        connection.setDoOutput(true);
+        connection.setRequestProperty("Content-Type", "application/json");
+        connection.setRequestProperty("Authorization", "Bearer " + bearer);
+        try (OutputStream out = connection.getOutputStream()) {
+            out.write(payload);
+        }
+        int code = connection.getResponseCode();
+        InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        if (stream != null) {
+            byte[] chunk = new byte[8192];
+            int count;
+            while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
+            stream.close();
+        }
+        connection.disconnect();
+        return new String[]{String.valueOf(code), new String(buffer.toByteArray(), "UTF-8")};
+    }
+
+    /**
+     * Runs an OpenAI-compatible request. When "ИИ через ПК" is on and the PC is connected,
+     * the request goes through the PC server (/api/ai) — it helps when the mobile network
+     * blocks the AI provider. Otherwise (or if the PC is unreachable) it goes directly.
+     */
+    private String[] aiHttp(String method, String target, String key, JSONObject payload) throws Exception {
+        if (prefs.getBoolean("ai_via_pc", true) && client != null) {
+            try {
+                JSONObject proxyBody = new JSONObject().put("url", target).put("key", key).put("method", method);
+                if (payload != null) proxyBody.put("payload", payload);
+                JSONObject r = callPost("/api/ai", proxyBody, 35000);
+                int code = r.optInt("code", 0);
+                if (code > 0) return new String[]{String.valueOf(code), r.optString("response", "")};
+            } catch (Throwable proxyErr) {
+                reportClientLog("AI_PROXY " + ApiClient.friendlyError(proxyErr));
+            }
+        }
+        if ("GET".equals(method)) return directHttpGet(target, key);
+        return directHttpPost(target, key, payload == null ? new byte[0] : payload.toString().getBytes("UTF-8"));
+    }
+
     private void askAi(final String phrase, final boolean fromVoice, final boolean fallbackToRules) {
         final String url = prefs.getString("ai_url", "");
         final String key = prefs.getString("ai_key", "");
@@ -3228,27 +3291,10 @@ public class MainActivity extends Activity {
                     messages.put(new JSONObject().put("role", "user").put("content", phrase));
                     body.put("messages", messages);
                     byte[] payload = body.toString().getBytes("UTF-8");
-                    java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-                    connection.setRequestMethod("POST");
-                    connection.setConnectTimeout(6000);
-                    connection.setReadTimeout(18000);
-                    connection.setDoOutput(true);
-                    connection.setRequestProperty("Content-Type", "application/json");
-                    connection.setRequestProperty("Authorization", "Bearer " + key);
-                    try (OutputStream out = connection.getOutputStream()) {
-                        out.write(payload);
-                    }
-                    int code = connection.getResponseCode();
-                    InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
-                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-                    if (stream != null) {
-                        byte[] chunk = new byte[8192];
-                        int count;
-                        while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
-                        stream.close();
-                    }
-                    connection.disconnect();
-                    String response = new String(buffer.toByteArray(), "UTF-8");
+                    String[] res = aiHttp("POST", url, key, body);
+                    int code;
+                    try { code = Integer.parseInt(res[0]); } catch (Exception ignored) { code = 0; }
+                    String response = res[1];
                     if (code < 200 || code >= 300) {
                         throw new java.io.IOException("ИИ: " + describeAiHttpError(code, response, url, model));
                     }
@@ -3704,6 +3750,10 @@ public class MainActivity extends Activity {
                     }
                     Toast.makeText(this, value ? "ИИ-агент включён" : "ИИ-агент выключен — работают встроенные команды", Toast.LENGTH_SHORT).show();
                 });
+        opts.addView(ui.divider());
+        addSwitchRow(opts, "ИИ через ПК",
+                "Запросы к нейросети идут через ваш ПК — помогает, если мобильная сеть блокирует API ИИ",
+                prefs.getBoolean("ai_via_pc", true), value -> prefs.edit().putBoolean("ai_via_pc", value).apply());
         opts.addView(ui.divider());
         LinearLayout aiRow = ui.row();
         TextView testAiBtn = ui.soft("Проверить ИИ", R.drawable.ic_bolt);
