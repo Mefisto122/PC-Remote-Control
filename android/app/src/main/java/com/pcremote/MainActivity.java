@@ -138,7 +138,17 @@ public class MainActivity extends Activity {
     private LinearLayout contentBox;
     private LinearLayout tabBar;
     private boolean tabsAnimated = false;
+    private boolean homeMode = true;
+    private LinearLayout navBar;
     private int currentTab = 0;
+    private WaveView waveView;
+    private LinearLayout voiceHistoryBox;
+    private TextView pcCardName;
+    private TextView pcCardOs;
+    private TextView pcCardBadge;
+    private TextView pcCardInfo;
+    private TextView powerSleepView;
+    private String serverOs = "";
     private ProgressBar progressBar;
     private TextView progressText;
     private LinearLayout filesBox;
@@ -353,7 +363,7 @@ public class MainActivity extends Activity {
     private LinearLayout screenRoot() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ui.bg());
+        root.setBackground(ui.screenBg());
         root.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(10));
         return root;
     }
@@ -659,6 +669,23 @@ public class MainActivity extends Activity {
         }, null));
 
         LinearLayout body = addScroll(root, 1);
+        body.addView(ui.section("Подключение"));
+        LinearLayout connInfo = ui.card();
+        LinearLayout connRow = ui.row();
+        connRow.addView(ui.iconBox(R.drawable.ic_monitor, ui.accent(), ui.accentSoft(), 44, 22, 14));
+        LinearLayout connTexts = ui.column();
+        connTexts.setPadding(ui.dp(12), 0, 0, 0);
+        String pcName = profile != null && profile.name != null && !profile.name.isEmpty() ? profile.name : "Нет активного подключения";
+        connTexts.addView(ui.bold(pcName, 15, ui.text()));
+        String pcUrl = profile != null ? profile.url : "Подключитесь к компьютеру на главном экране";
+        TextView urlView = ui.text(pcUrl, 12.5f, ui.muted());
+        urlView.setSingleLine(true);
+        urlView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        connTexts.addView(urlView);
+        connRow.addView(connTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        connInfo.addView(connRow);
+        body.addView(connInfo);
+
         body.addView(ui.section("Оформление"));
 
         LinearLayout themeCard = ui.card();
@@ -715,7 +742,21 @@ public class MainActivity extends Activity {
         LinearLayout tip = ui.card();
         tip.addView(ui.text("Чувствительность тачпада настраивается на вкладке «Мышь». PIN нигде не сохраняется: для автовхода используется отдельный токен устройства, который можно сбросить в «Диагностике».", 13, ui.muted()));
         body.addView(tip);
+
+        body.addView(ui.section("О приложении"));
+        LinearLayout about = ui.card();
+        about.addView(ui.bold("PC Remote Control", 15, ui.text()));
+        about.addView(ui.text("Версия " + appVersion() + " · Android-пульт для Windows-ПК", 12.5f, ui.muted()));
+        body.addView(about);
         setScreen(root);
+    }
+
+    private String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "—";
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1066,6 +1107,37 @@ public class MainActivity extends Activity {
             voiceResultView.setText((ok ? "✓ " : "✗ ") + text);
             voiceResultView.setTextColor(ok ? ui.success() : ui.danger());
         }
+        renderVoiceHistory();
+    }
+
+    /** History of the last voice/remote actions shown on the Voice screen. */
+    private void renderVoiceHistory() {
+        if (voiceHistoryBox == null) return;
+        voiceHistoryBox.removeAllViews();
+        List<String> items = new ArrayList<>();
+        synchronized (recentLog) {
+            for (int i = 0; i < Math.min(recentLog.size(), 5); i++) items.add(recentLog.get(i));
+        }
+        if (items.isEmpty()) {
+            voiceHistoryBox.addView(ui.text("Пока пусто — скажите «Джарвис» или нажмите на микрофон.", 13, ui.muted()));
+            return;
+        }
+        for (String line : items) {
+            boolean ok = line.contains("✓");
+            LinearLayout row = ui.row();
+            row.setPadding(0, ui.dp(7), 0, ui.dp(7));
+            row.addView(ui.iconBox(ok ? R.drawable.ic_check : R.drawable.ic_stop,
+                    ok ? ui.success() : ui.danger(), ok ? ui.successSoft() : ui.dangerSoft(), 30, 15, 10));
+            LinearLayout texts = ui.column();
+            texts.setPadding(ui.dp(12), 0, 0, 0);
+            TextView msg = ui.text(line.length() > 10 ? line.substring(10).trim() : line, 13, ok ? ui.text() : ui.danger());
+            msg.setMaxLines(2);
+            msg.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(msg);
+            texts.addView(ui.text(line.length() >= 8 ? line.substring(0, 8) : "", 11, ui.muted()));
+            row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            voiceHistoryBox.addView(row);
+        }
     }
 
     private void send(final String path, final JSONObject body) {
@@ -1099,17 +1171,37 @@ public class MainActivity extends Activity {
     }
 
     private void showLogDialog() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("Действия с телефона:\n");
+        LinearLayout box = ui.column();
+        box.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(6));
+        List<String> lines = new ArrayList<>();
         synchronized (recentLog) {
-            if (recentLog.isEmpty()) sb.append("  пока пусто\n");
-            for (int i = 0; i < Math.min(recentLog.size(), 25); i++) sb.append("  ").append(recentLog.get(i)).append("\n");
+            for (int i = 0; i < Math.min(recentLog.size(), 30); i++) lines.add(recentLog.get(i));
+        }
+        box.addView(ui.section("Действия с телефона"));
+        if (lines.isEmpty()) {
+            box.addView(ui.text("Пока пусто", 13, ui.muted()));
+        }
+        for (String line : lines) {
+            boolean ok = line.contains("✓");
+            LinearLayout row = ui.row();
+            row.setPadding(0, ui.dp(8), 0, ui.dp(8));
+            row.addView(ui.iconBox(ok ? R.drawable.ic_check : R.drawable.ic_stop,
+                    ok ? ui.success() : ui.danger(), ok ? ui.successSoft() : ui.dangerSoft(), 34, 17, 11));
+            LinearLayout texts = ui.column();
+            texts.setPadding(ui.dp(12), 0, 0, 0);
+            texts.addView(ui.text(line.length() > 10 ? line.substring(10).trim() : line, 13.5f, ok ? ui.text() : ui.danger()));
+            texts.addView(ui.text(line.length() >= 8 ? line.substring(0, 8) : "", 11.5f, ui.muted()));
+            row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            box.addView(row);
         }
         if (!serverActivityText.isEmpty()) {
-            sb.append("\nПоследнее на ПК (по данным сервера):\n").append(serverActivityText);
+            box.addView(ui.section("Последнее на ПК"));
+            box.addView(ui.text(serverActivityText.trim(), 12.5f, ui.muted()));
         }
-        new AlertDialog.Builder(this).setTitle("Журнал действий").setMessage(sb.toString())
-                .setPositiveButton("OK", null).show();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        new AlertDialog.Builder(this).setTitle("Журнал действий").setView(scroll)
+                .setPositiveButton("Закрыть", null).show();
     }
 
     // Mouse movement uses its own thread and coalesces deltas so the cursor
@@ -1170,44 +1262,37 @@ public class MainActivity extends Activity {
 
         LinearLayout root = screenRoot();
         tabsAnimated = false;
-        root.addView(topBar(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name,
-                "Проверка связи…", new Runnable() {
-                    @Override public void run() { stopMonitor(); flushTyped(); showDevices(); }
-                }, new Runnable() {
-                    @Override public void run() { showControlMenu(); }
-                }));
+        homeMode = true;
+
+        // Header: logo + app name + connection status + settings
+        LinearLayout header = ui.row();
+        LinearLayout logoBox = ui.iconBox(R.drawable.ic_remote, Color.WHITE, 0, 44, 24, 14);
+        logoBox.setBackground(ui.gradient(ui.accent(), ui.accent2(), 14));
+        logoBox.setElevation(ui.dp(3));
+        header.addView(logoBox);
+        LinearLayout titles = ui.column();
+        titles.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+        TextView appTitle = ui.bold("PC Remote Control", 18, ui.text());
+        appTitle.setLetterSpacing(-0.01f);
+        titles.addView(appTitle);
+        statusView = ui.text("Проверка связи…", 12.5f, ui.muted());
+        statusView.setSingleLine(true);
+        titles.addView(statusView);
+        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView menu = ui.iconButton(R.drawable.ic_tune, 44, Ui.STYLE_SURFACE);
+        menu.setOnClickListener(v -> showControlMenu());
+        header.addView(menu);
+        root.addView(header);
 
         View accentLine = new View(this);
         accentLine.setBackground(ui.gradient(ui.accent(), ui.accent2(), 2));
         LinearLayout.LayoutParams accentLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(3));
-        accentLp.setMargins(0, ui.dp(8), 0, 0);
+        accentLp.setMargins(0, ui.dp(10), 0, 0);
         root.addView(accentLine, accentLp);
 
-        // Dashboard hero: connection + what the PC is doing right now
-        LinearLayout heroCard = new LinearLayout(this);
-        heroCard.setOrientation(LinearLayout.VERTICAL);
-        heroCard.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(14));
-        heroCard.setBackground(ui.gradient(ui.accent(), ui.accent2(), 22));
-        heroCard.setElevation(ui.dp(4));
-        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroLp.setMargins(0, ui.dp(12), 0, 0);
-        heroCard.setLayoutParams(heroLp);
-        LinearLayout heroTop = ui.row();
-        heroStatusView = ui.bold("Подключение…", 18, Color.WHITE);
-        heroTop.addView(heroStatusView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        heroBadgeView = ui.badge("● ПОДКЛЮЧЕНО", Color.WHITE, Color.argb(46, 255, 255, 255));
-        heroTop.addView(heroBadgeView);
-        heroCard.addView(heroTop);
-        heroInfoView = ui.text("Проверяю состояние компьютера…", 13, Color.argb(215, 255, 255, 255));
-        heroInfoView.setPadding(0, ui.dp(4), 0, 0);
-        heroInfoView.setSingleLine(true);
-        heroInfoView.setEllipsize(TextUtils.TruncateAt.END);
-        heroCard.addView(heroInfoView);
-        root.addView(heroCard);
-
         actionStatusView = ui.text("Готово к работе — нажмите команду", 12.5f, ui.muted());
-        actionStatusView.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
-        actionStatusView.setBackground(ui.rounded(ui.surface2(), 12));
+        actionStatusView.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
+        actionStatusView.setBackground(ui.rounded(ui.surface2(), 16, ui.border(), 1));
         actionStatusView.setSingleLine(true);
         actionStatusView.setEllipsize(TextUtils.TruncateAt.END);
         actionStatusView.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_history, 0, 0, 0);
@@ -1215,28 +1300,29 @@ public class MainActivity extends Activity {
         actionStatusView.setCompoundDrawableTintList(ColorStateList.valueOf(ui.muted()));
         actionStatusView.setOnClickListener(v -> showLogDialog());
         LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stripLp.setMargins(0, ui.dp(8), 0, 0);
+        stripLp.setMargins(0, ui.dp(10), 0, 0);
         root.addView(actionStatusView, stripLp);
 
         bannerBox = ui.column();
         root.addView(bannerBox);
 
-        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
-        tabScroll.setHorizontalScrollBarEnabled(false);
-        tabScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        tabBar = new LinearLayout(this);
-        tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setPadding(0, ui.dp(6), 0, ui.dp(2));
-        tabScroll.addView(tabBar);
-        root.addView(tabScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         contentBox = ui.column();
-        contentBox.setPadding(0, ui.dp(6), 0, ui.dp(24));
+        contentBox.setPadding(0, ui.dp(4), 0, ui.dp(20));
         scroll.addView(contentBox);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Bottom navigation bar
+        navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        navBar.setBackground(ui.rounded(ui.surface(), 24, ui.border(), 1));
+        navBar.setElevation(ui.dp(6));
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        navLp.setMargins(0, ui.dp(8), 0, 0);
+        root.addView(navBar, navLp);
 
         setScreen(root);
         statusKnown = false;
@@ -1298,50 +1384,81 @@ public class MainActivity extends Activity {
         showDevices();
     }
 
+    /** Opens a control section (tab) and highlights it in the bottom navigation. */
+    private void openTab(int index) {
+        flushTyped();
+        homeMode = false;
+        currentTab = Math.max(0, Math.min(index, TAB_TITLES.length - 1));
+        renderTabs();
+        renderTab();
+    }
+
+    private void goHome() {
+        flushTyped();
+        homeMode = true;
+        renderTabs();
+        renderTab();
+    }
+
+    private void showMoreDialog() {
+        final String[] items = {"Клавиатура", "Медиа и громкость", "Питание", "Компьютер (ПК)", "Экран", "Журнал действий", "Настройки", "Сменить компьютер", "Отключиться"};
+        new AlertDialog.Builder(this).setTitle("Ещё").setItems(items, (d, which) -> {
+            if (which == 0) openTab(1);
+            else if (which == 1) openTab(2);
+            else if (which == 2) openTab(3);
+            else if (which == 3) openTab(5);
+            else if (which == 4) openTab(6);
+            else if (which == 5) showLogDialog();
+            else if (which == 6) showSettings();
+            else if (which == 7) { stopMonitor(); flushTyped(); showDevices(); }
+            else if (which == 8) disconnect();
+        }).show();
+    }
+
+    /** Bottom navigation: Главная / Мышь / Голос / Файлы / Ещё. */
     private void renderTabs() {
-        tabBar.removeAllViews();
-        for (int i = 0; i < TAB_TITLES.length; i++) {
-            final int index = i;
-            boolean selected = i == currentTab;
-            TextView tab = new TextView(this);
-            tab.setText(TAB_TITLES[i]);
-            tab.setTextSize(13.5f);
-            tab.setGravity(Gravity.CENTER);
-            tab.setSingleLine(true);
-            tab.setPadding(ui.dp(16), ui.dp(11), ui.dp(16), ui.dp(11));
-            tab.setTextColor(selected ? ui.onAccent() : ui.text());
-            tab.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            tab.setCompoundDrawablesWithIntrinsicBounds(TAB_ICONS[i], 0, 0, 0);
-            tab.setCompoundDrawablePadding(ui.dp(6));
-            tab.setCompoundDrawableTintList(ColorStateList.valueOf(selected ? ui.onAccent() : ui.muted()));
-            tab.setBackground(selected ? ui.gradientRipple(ui.accent(), ui.accent2(), 24) : ui.ripple(ui.surface2(), 24, ui.border()));
-            if (selected) tab.setElevation(ui.dp(3));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(ui.dp(3), ui.dp(2), ui.dp(3), ui.dp(2));
-            tab.setLayoutParams(lp);
-            tab.setClickable(true);
-            tab.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    if (index == currentTab) return;
-                    flushTyped();
-                    currentTab = index;
-                    renderTabs();
-                    renderTab();
-                }
-            });
-            if (!tabsAnimated) {
-                tab.setAlpha(0f);
-                tab.setTranslationY(ui.dp(8));
-                tab.animate().alpha(1f).translationY(0f)
-                        .setStartDelay(30L + i * 24L)
-                        .setDuration(240)
-                        .setInterpolator(new DecelerateInterpolator())
-                        .start();
-            }
-            tabBar.addView(tab);
-            if (selected) ui.popIn(tab);
-        }
+        if (navBar == null) return;
+        navBar.removeAllViews();
+        boolean more = !homeMode && currentTab != 0 && currentTab != 7 && currentTab != 4;
+        addNavItem(R.drawable.ic_home, "Главная", homeMode, new Runnable() {
+            @Override public void run() { goHome(); }
+        });
+        addNavItem(R.drawable.ic_mouse, "Мышь", !homeMode && currentTab == 0, new Runnable() {
+            @Override public void run() { openTab(0); }
+        });
+        addNavItem(R.drawable.ic_mic, "Голос", !homeMode && currentTab == 7, new Runnable() {
+            @Override public void run() { openTab(7); }
+        });
+        addNavItem(R.drawable.ic_folder, "Файлы", !homeMode && currentTab == 4, new Runnable() {
+            @Override public void run() { openTab(4); }
+        });
+        addNavItem(R.drawable.ic_more, "Ещё", more, new Runnable() {
+            @Override public void run() { showMoreDialog(); }
+        });
         tabsAnimated = true;
+    }
+
+    private void addNavItem(int iconRes, String label, boolean selected, final Runnable onClick) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER);
+        item.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
+        item.setBackground(selected ? ui.rounded(ui.accentSoft(), 18) : ui.ripple(ui.surface(), 18, 0));
+        item.setClickable(true);
+        item.setFocusable(true);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setImageTintList(ColorStateList.valueOf(selected ? ui.accent() : ui.muted()));
+        item.addView(icon, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+        TextView t = ui.text(label, 10.5f, selected ? ui.accent() : ui.muted());
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, ui.dp(3), 0, 0);
+        if (selected) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        item.addView(t);
+        ui.pressable(item);
+        item.setOnClickListener(v -> onClick.run());
+        ui.addWeighted(navBar, item, 1f);
+        if (selected) ui.popIn(item);
     }
 
     private void renderTab() {
@@ -1363,12 +1480,32 @@ public class MainActivity extends Activity {
         autologonSwitch = null;
         passwordStatusView = null;
         agentStatusView = null;
+        waveView = null;
+        voiceHistoryBox = null;
+        pcCardName = null;
+        pcCardOs = null;
+        pcCardBadge = null;
+        pcCardInfo = null;
+        powerSleepView = null;
         contentBox.removeAllViews();
         progressBar = null;
         progressText = null;
         filesBox = null;
         statsBox = null;
         customBox = null;
+        if (homeMode) {
+            buildHome();
+            ui.animateIn(contentBox);
+            return;
+        }
+        LinearLayout head = ui.row();
+        ImageView back = ui.iconButton(R.drawable.ic_back, 42, Ui.STYLE_SURFACE);
+        back.setOnClickListener(v -> goHome());
+        head.addView(back);
+        TextView sectionTitle = ui.bold(TAB_TITLES[Math.max(0, Math.min(currentTab, TAB_TITLES.length - 1))], 20, ui.text());
+        sectionTitle.setPadding(ui.dp(12), 0, 0, 0);
+        head.addView(sectionTitle);
+        contentBox.addView(head);
         switch (currentTab) {
             case 0: buildMouseTab(); break;
             case 1: buildKeyboardTab(); break;
@@ -1380,6 +1517,100 @@ public class MainActivity extends Activity {
             default: buildVoiceTab(); break;
         }
         ui.animateIn(contentBox);
+    }
+
+    // -- Home dashboard -------------------------------------------------
+
+    private void buildHome() {
+        // Big connected-computer card with monitor illustration
+        LinearLayout pc = new LinearLayout(this);
+        pc.setOrientation(LinearLayout.VERTICAL);
+        pc.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
+        pc.setBackground(ui.gradient(ui.accent(), ui.accent2(), 26));
+        pc.setElevation(ui.dp(6));
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.setMargins(0, ui.dp(8), 0, ui.dp(4));
+        pc.setLayoutParams(pcLp);
+
+        LinearLayout top = ui.row();
+        LinearLayout monitorBox = new LinearLayout(this);
+        monitorBox.setGravity(Gravity.CENTER);
+        monitorBox.setBackground(ui.rounded(Color.argb(46, 255, 255, 255), 20));
+        ImageView monitor = new ImageView(this);
+        monitor.setImageResource(R.drawable.ic_monitor);
+        monitor.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        monitorBox.addView(monitor, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        top.addView(monitorBox, new LinearLayout.LayoutParams(ui.dp(76), ui.dp(76)));
+        LinearLayout texts = ui.column();
+        texts.setPadding(ui.dp(14), 0, 0, 0);
+        pcCardName = ui.bold(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name, 20, Color.WHITE);
+        pcCardName.setSingleLine(true);
+        pcCardName.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(pcCardName);
+        pcCardOs = ui.text("Windows · определение…", 12.5f, Color.argb(215, 255, 255, 255));
+        pcCardOs.setPadding(0, ui.dp(2), 0, 0);
+        texts.addView(pcCardOs);
+        top.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pc.addView(top);
+
+        LinearLayout chips = ui.row();
+        chips.setPadding(0, ui.dp(14), 0, 0);
+        pcCardBadge = ui.badge("● ONLINE", Color.WHITE, Color.argb(46, 255, 255, 255));
+        chips.addView(pcCardBadge);
+        View gap = new View(this);
+        gap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
+        chips.addView(gap);
+        pcCardInfo = ui.badge("— мс", Color.WHITE, Color.argb(46, 255, 255, 255));
+        chips.addView(pcCardInfo);
+        View gap2 = new View(this);
+        gap2.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
+        chips.addView(gap2);
+        heroInfoView = ui.text("Проверяю состояние компьютера…", 12.5f, Color.argb(215, 255, 255, 255));
+        heroInfoView.setSingleLine(true);
+        heroInfoView.setEllipsize(TextUtils.TruncateAt.END);
+        chips.addView(heroInfoView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pc.addView(chips);
+        contentBox.addView(pc);
+        updateHero();
+
+        contentBox.addView(ui.section("Быстрый доступ"));
+        addFeatureRow(
+                featureTile("Мышь", "Тачпад и клики", R.drawable.ic_mouse, ui.accent(), ui.accentSoft(), () -> openTab(0)),
+                featureTile("Клавиатура", "Текст и клавиши", R.drawable.ic_keyboard, ui.accent2(), ui.violetSoft(), () -> openTab(1)));
+        addFeatureRow(
+                featureTile("Файлы", "Передача на ПК", R.drawable.ic_folder, ui.teal(), ui.tealSoft(), () -> openTab(4)),
+                featureTile("Голос", "Джарвис и команды", R.drawable.ic_mic, ui.accent(), ui.accentSoft(), () -> openTab(7)));
+        addFeatureRow(
+                featureTile("Питание", "Сон и выключение", R.drawable.ic_power, ui.warning(), ui.dangerSoft(), () -> openTab(3)),
+                featureTile("Разблокировка", "Вход в Windows", R.drawable.ic_unlock, ui.success(), ui.successSoft(), () -> action("unlock")));
+        addFeatureRow(
+                featureTile("Журнал", "История действий", R.drawable.ic_history, ui.accent2(), ui.violetSoft(), () -> showLogDialog()),
+                featureTile("Ещё", "Медиа, ПК, экран", R.drawable.ic_more, ui.muted(), ui.surface2(), () -> showMoreDialog()));
+
+        contentBox.addView(ui.section("Быстрые действия"));
+        LinearLayout quick = ui.card();
+        LinearLayout quickRow = ui.row();
+        TextView lockBtn = ui.secondary("Заблокировать ПК", R.drawable.ic_lock);
+        lockBtn.setOnClickListener(v -> action("lock"));
+        ui.addWeighted(quickRow, lockBtn, 1f);
+        TextView shotBtn = ui.tealButton("Скриншот", R.drawable.ic_screen);
+        shotBtn.setOnClickListener(v -> action("screenshot"));
+        ui.addWeighted(quickRow, shotBtn, 1f);
+        quick.addView(quickRow);
+        contentBox.addView(quick);
+    }
+
+    private LinearLayout featureTile(String title, String subtitle, int iconRes, int tint, int tintBg, final Runnable onClick) {
+        LinearLayout tile = ui.featureTile(iconRes, title, subtitle, tint, tintBg);
+        tile.setOnClickListener(v -> onClick.run());
+        return tile;
+    }
+
+    private void addFeatureRow(LinearLayout left, LinearLayout right) {
+        LinearLayout row = ui.row();
+        ui.addWeighted(row, left, 1f);
+        ui.addWeighted(row, right, 1f);
+        contentBox.addView(row);
     }
 
     // -- Screen tab -----------------------------------------------------
@@ -1509,6 +1740,7 @@ public class MainActivity extends Activity {
             voicePulse.cancel();
             voicePulse = null;
         }
+        if (waveView != null) waveView.setActive(false);
         if (voiceRing != null) {
             voiceRing.setScaleX(1f);
             voiceRing.setScaleY(1f);
@@ -1518,6 +1750,7 @@ public class MainActivity extends Activity {
 
     private void startVoicePulse() {
         stopVoicePulse();
+        if (waveView != null) waveView.setActive(true);
         if (voiceRing == null) return;
         android.animation.PropertyValuesHolder sx = android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.35f);
         android.animation.PropertyValuesHolder sy = android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.35f);
@@ -2080,10 +2313,7 @@ public class MainActivity extends Activity {
                 try {
                     int index = Integer.parseInt(cmd.value);
                     if (index >= 0 && index < TAB_TITLES.length) {
-                        flushTyped();
-                        currentTab = index;
-                        renderTabs();
-                        renderTab();
+                        openTab(index);
                         reportOk(cmd.label, "");
                     }
                 } catch (Exception ignored) { }
@@ -2231,36 +2461,41 @@ public class MainActivity extends Activity {
         micCard.setGravity(Gravity.CENTER_HORIZONTAL);
 
         FrameLayout holder = new FrameLayout(this);
-        LinearLayout.LayoutParams holderLp = new LinearLayout.LayoutParams(ui.dp(156), ui.dp(156));
-        holderLp.setMargins(0, ui.dp(10), 0, ui.dp(4));
+        LinearLayout.LayoutParams holderLp = new LinearLayout.LayoutParams(ui.dp(190), ui.dp(190));
+        holderLp.setMargins(0, ui.dp(8), 0, ui.dp(2));
         holder.setLayoutParams(holderLp);
 
         voiceRing = new View(this);
-        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(ui.dp(104), ui.dp(104), Gravity.CENTER);
+        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(ui.dp(128), ui.dp(128), Gravity.CENTER);
         voiceRing.setLayoutParams(ringLp);
-        voiceRing.setBackground(ui.rounded(ui.accentSoft(), 60));
-        voiceRing.setAlpha(0.45f);
+        voiceRing.setBackground(ui.rounded(ui.accentSoft(), 80));
+        voiceRing.setAlpha(0.55f);
         holder.addView(voiceRing);
 
         voiceMic = new ImageView(this);
-        FrameLayout.LayoutParams micLp = new FrameLayout.LayoutParams(ui.dp(92), ui.dp(92), Gravity.CENTER);
+        FrameLayout.LayoutParams micLp = new FrameLayout.LayoutParams(ui.dp(104), ui.dp(104), Gravity.CENTER);
         voiceMic.setLayoutParams(micLp);
         voiceMic.setImageResource(R.drawable.ic_mic);
         voiceMic.setImageTintList(ColorStateList.valueOf(Color.WHITE));
-        voiceMic.setPadding(ui.dp(26), ui.dp(26), ui.dp(26), ui.dp(26));
-        voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 60));
-        voiceMic.setElevation(ui.dp(4));
+        voiceMic.setPadding(ui.dp(30), ui.dp(30), ui.dp(30), ui.dp(30));
+        voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 80));
+        voiceMic.setElevation(ui.dp(6));
         voiceMic.setClickable(true);
         voiceMic.setOnClickListener(v -> toggleVoice());
         holder.addView(voiceMic);
         micCard.addView(holder);
 
+        waveView = new WaveView(this, ui.accent());
+        LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48));
+        waveLp.setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(4));
+        micCard.addView(waveView, waveLp);
+
         voiceStateView = ui.text("Нажмите на микрофон и скажите команду", 14, ui.muted());
         voiceStateView.setGravity(Gravity.CENTER);
-        voiceStateView.setPadding(0, ui.dp(4), 0, 0);
+        voiceStateView.setPadding(0, ui.dp(2), 0, 0);
         micCard.addView(voiceStateView);
 
-        voicePhraseView = ui.bold("", 17, ui.text());
+        voicePhraseView = ui.bold("", 18, ui.text());
         voicePhraseView.setGravity(Gravity.CENTER);
         voicePhraseView.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), 0);
         micCard.addView(voicePhraseView);
@@ -2278,6 +2513,13 @@ public class MainActivity extends Activity {
         systemBtn.setOnClickListener(v -> launchSystemVoiceDialog());
         micCard.addView(systemBtn);
         contentBox.addView(micCard);
+
+        contentBox.addView(ui.section("История команд"));
+        LinearLayout historyCard = ui.card();
+        voiceHistoryBox = ui.column();
+        historyCard.addView(voiceHistoryBox);
+        contentBox.addView(historyCard);
+        renderVoiceHistory();
 
         LinearLayout opts = ui.card();
         voiceContinuousSwitch = addSwitchRow(opts, "Непрерывное прослушивание",
@@ -2586,6 +2828,30 @@ public class MainActivity extends Activity {
         cancel.setOnClickListener(v -> action("cancel_shutdown"));
         contentBox.addView(cancel);
 
+        contentBox.addView(ui.section("Сон и скринсейвер"));
+        LinearLayout sleepCard = ui.card();
+        powerSleepView = ui.text("Состояние сна и скринсейвера появится после опроса ПК.", 13, ui.muted());
+        powerSleepView.setLineSpacing(ui.dp(2), 1f);
+        sleepCard.addView(powerSleepView);
+        LinearLayout sr1 = ui.row();
+        TextView ssOff = ui.soft("Скринсейвер выкл", R.drawable.ic_sun);
+        ssOff.setOnClickListener(v -> action("screensaver_off"));
+        ui.addWeighted(sr1, ssOff, 1f);
+        TextView ssOn = ui.secondary("Скринсейвер вкл", R.drawable.ic_moon);
+        ssOn.setOnClickListener(v -> action("screensaver_on"));
+        ui.addWeighted(sr1, ssOn, 1f);
+        sleepCard.addView(sr1);
+        LinearLayout sr2 = ui.row();
+        TextView awake = ui.tealButton("Не засыпать", R.drawable.ic_bolt);
+        awake.setOnClickListener(v -> action("keep_awake_on"));
+        ui.addWeighted(sr2, awake, 1f);
+        TextView allowSleep = ui.secondary("Разрешить сон", R.drawable.ic_moon);
+        allowSleep.setOnClickListener(v -> action("keep_awake_off"));
+        ui.addWeighted(sr2, allowSleep, 1f);
+        sleepCard.addView(sr2);
+        contentBox.addView(sleepCard);
+        updatePowerSleep();
+
         TextView note = ui.caption("Выключение и перезагрузка запускаются с задержкой 15 секунд — её можно отменить. Разблокировка на экране входа работает, когда в приложении задан пароль Windows (вкладка «ПК») и на ПК запущен агент разблокировки.");
         note.setGravity(Gravity.CENTER);
         note.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), 0);
@@ -2677,6 +2943,14 @@ public class MainActivity extends Activity {
         return result;
     }
 
+    private static String speedText(long bytes, long startMs) {
+        long dt = Math.max(1, SystemClock.elapsedRealtime() - startMs);
+        double bps = bytes * 1000.0 / dt;
+        if (bps > 1024 * 1024) return String.format(Locale.US, "%.1f МБ/с", bps / (1024 * 1024));
+        if (bps > 1024) return String.format(Locale.US, "%.0f КБ/с", bps / 1024);
+        return String.format(Locale.US, "%.0f Б/с", bps);
+    }
+
     private void upload(final Uri uri) {
         final String name = displayName(uri);
         final long size = fileSize(uri);
@@ -2685,12 +2959,13 @@ public class MainActivity extends Activity {
         fileIo.execute(() -> {
             boolean retried = false;
             while (true) {
+                final long started = SystemClock.elapsedRealtime();
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     if (in == null) throw new java.io.IOException("Не удалось открыть файл");
                     client.upload(name, in, size, new ApiClient.ProgressListener() {
                         @Override public void onProgress(long done, long total) {
                             int percent = total > 0 ? (int) (done * 100 / total) : 0;
-                            setProgress(percent, "Отправка «" + name + "»: " + percent + "%");
+                            setProgress(percent, "Отправка «" + name + "»: " + percent + "% · " + speedText(done, started));
                         }
                     });
                     setProgress(-1, "Файл отправлен: " + name);
@@ -2749,16 +3024,17 @@ public class MainActivity extends Activity {
                 final JSONObject file = files.getJSONObject(i);
                 final String name = file.getString("name");
                 long size = file.optLong("size", 0);
+                String lower = name.toLowerCase(Locale.ROOT);
+                int tint = ui.accent();
+                int tintBg = ui.accentSoft();
+                int iconRes = R.drawable.ic_folder;
+                if (lower.endsWith(".apk")) { tint = ui.teal(); tintBg = ui.tealSoft(); iconRes = R.drawable.ic_download; }
+                else if (lower.matches(".*\\.(png|jpg|jpeg|webp|gif|bmp)$")) { tint = ui.accent2(); tintBg = ui.violetSoft(); iconRes = R.drawable.ic_screen; }
+                else if (lower.matches(".*\\.(mp4|mkv|avi|mov|mp3|wav|flac|ogg)$")) { tint = ui.accent(); tintBg = ui.accentSoft(); iconRes = R.drawable.ic_play; }
+                else if (lower.matches(".*\\.(txt|pdf|doc|docx|rtf|md|xls|xlsx)$")) { tint = ui.warning(); tintBg = ui.dangerSoft(); iconRes = R.drawable.ic_book; }
                 LinearLayout box = ui.card();
                 LinearLayout head = ui.row();
-                LinearLayout iconBox = new LinearLayout(this);
-                iconBox.setGravity(Gravity.CENTER);
-                iconBox.setBackground(ui.rounded(ui.accentSoft(), 12));
-                ImageView folder = new ImageView(this);
-                folder.setImageResource(R.drawable.ic_folder);
-                folder.setImageTintList(ColorStateList.valueOf(ui.accent()));
-                iconBox.addView(folder, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
-                head.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
+                head.addView(ui.iconBox(iconRes, tint, tintBg, 44, 22, 14));
                 LinearLayout texts = ui.column();
                 texts.setPadding(ui.dp(12), 0, ui.dp(6), 0);
                 TextView title = ui.bold(name, 14, ui.text());
@@ -2810,6 +3086,7 @@ public class MainActivity extends Activity {
         fileIo.execute(() -> {
             boolean retried = false;
             while (true) {
+                final long started = SystemClock.elapsedRealtime();
                 Uri destination = null;
                 try {
                     OutputStream out;
@@ -2831,7 +3108,7 @@ public class MainActivity extends Activity {
                         client.download(name, target, new ApiClient.ProgressListener() {
                             @Override public void onProgress(long done, long total) {
                                 int percent = total > 0 ? (int) (done * 100 / total) : 0;
-                                setProgress(percent, "Скачивание «" + name + "»: " + percent + "%");
+                                setProgress(percent, "Скачивание «" + name + "»: " + percent + "% · " + speedText(done, started));
                             }
                         });
                     }
@@ -2877,9 +3154,7 @@ public class MainActivity extends Activity {
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch sw = new Switch(this);
         sw.setChecked(checked);
-        int[][] states = {{android.R.attr.state_checked}, {}};
-        sw.setThumbTintList(new ColorStateList(states, new int[]{ui.accent(), ui.muted()}));
-        sw.setTrackTintList(new ColorStateList(states, new int[]{ui.accentSoft(), ui.surface2()}));
+        ui.styleSwitch(sw);
         sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (!updatingSwitches) onChange.accept(isChecked);
         });
@@ -3123,6 +3398,28 @@ public class MainActivity extends Activity {
             else state = "Рабочий стол";
             heroInfoView.setText(host.isEmpty() ? state : host + " · " + state);
         }
+        if (pcCardName != null && profile != null) {
+            pcCardName.setText(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name);
+        }
+        if (pcCardBadge != null) pcCardBadge.setText(connected ? "● ONLINE" : "○ OFFLINE");
+        if (pcCardInfo != null) pcCardInfo.setText(!connected ? "нет связи" : (lastLatency >= 0 ? lastLatency + " мс" : "… мс"));
+        if (pcCardOs != null) {
+            String os = serverOs == null || serverOs.isEmpty() ? "Windows" : serverOs;
+            if (serverVersion != null && !serverVersion.isEmpty()) os += " · сервер " + serverVersion;
+            pcCardOs.setText(os);
+        }
+        updatePowerSleep();
+    }
+
+    private void updatePowerSleep() {
+        if (powerSleepView == null) return;
+        if (serverStatus == null) {
+            powerSleepView.setText("Состояние сна и скринсейвера появится после опроса ПК.");
+            return;
+        }
+        boolean saver = serverStatus.optBoolean("screensaver_enabled", false);
+        boolean awake = serverStatus.optBoolean("keep_awake", false);
+        powerSleepView.setText("Скринсейвер: " + (saver ? "включён" : "выключен") + " · Режим «не засыпать»: " + (awake ? "включён" : "выключен"));
     }
 
     private void updateBanner() {
@@ -3181,6 +3478,8 @@ public class MainActivity extends Activity {
     private void renderStats(JSONObject s) {
         if (statsBox == null) return;
         statsBox.removeAllViews();
+        String os = s.optString("os", "");
+        if (!os.isEmpty() && !os.equals(serverOs)) { serverOs = os; updateHero(); }
         int cores = s.optInt("cpu_count", 0);
         String cpu = s.isNull("cpu_percent") ? "—" : s.optDouble("cpu_percent") + "%";
         String mem = s.isNull("mem_total") || s.optLong("mem_total") <= 0 ? "—"
