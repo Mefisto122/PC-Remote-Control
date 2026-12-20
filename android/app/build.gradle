@@ -10,8 +10,8 @@ android {
         applicationId 'com.pcremote'
         minSdk 26
         targetSdk 34
-        versionCode 24
-        versionName '6.2.1'
+        versionCode 25
+        versionName '6.3.0'
     }
 
     signingConfigs {

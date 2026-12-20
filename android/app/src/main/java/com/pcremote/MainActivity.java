@@ -829,6 +829,16 @@ public class MainActivity extends Activity {
         aiCard.addView(saveAi);
         body.addView(aiCard);
 
+        body.addView(ui.section("Обновление сервера"));
+        LinearLayout updCard = ui.card();
+        final TextView updStatus = ui.text("Сервер на ПК сам проверяет обновления на GitHub и устанавливает их автоматически. Версия сервера: "
+                + (serverVersion.isEmpty() ? "—" : serverVersion) + ".", 12.5f, ui.muted());
+        updCard.addView(updStatus);
+        TextView checkUpd = ui.secondary("Проверить обновление сервера", R.drawable.ic_refresh);
+        checkUpd.setOnClickListener(v -> checkServerUpdate(updStatus));
+        updCard.addView(checkUpd);
+        body.addView(updCard);
+
         body.addView(ui.section("Подсказка"));
         LinearLayout tip = ui.card();
         tip.addView(ui.text("Чувствительность тачпада настраивается на вкладке «Мышь». PIN нигде не сохраняется: для автовхода используется отдельный токен устройства, который можно сбросить в «Диагностике».", 13, ui.muted()));
@@ -840,6 +850,57 @@ public class MainActivity extends Activity {
         about.addView(ui.text("Версия " + appVersion() + " · Android-пульт для Windows-ПК", 12.5f, ui.muted()));
         body.addView(about);
         setScreen(root);
+    }
+
+    /** Asks the PC server whether a newer release exists; offers to install it. */
+    private void checkServerUpdate(final TextView statusView) {
+        if (client == null) {
+            statusView.setText("Нет подключения к ПК — проверьте обновление после подключения.");
+            return;
+        }
+        statusView.setText("Проверяю обновления сервера…");
+        io.execute(() -> {
+            try {
+                JSONObject r = callGet("/api/update/check");
+                final String cur = r.optString("current", serverVersion);
+                final String latest = r.optString("latest", "");
+                final boolean available = r.optBoolean("available", false);
+                final boolean canApply = r.optBoolean("can_apply", false);
+                final boolean auto = r.optBoolean("auto_update", true);
+                postUi(() -> {
+                    if (available) {
+                        statusView.setText("Доступно обновление: " + latest + " (установлено " + cur + "). Автообновление: " + (auto ? "включено" : "выключено") + ".");
+                        if (canApply) {
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Обновление сервера")
+                                    .setMessage("Установить версию " + latest + " на ПК? Сервер перезапустится на несколько секунд, связь восстановится автоматически.")
+                                    .setPositiveButton("Установить", (d, w) -> applyServerUpdate(statusView))
+                                    .setNegativeButton("Позже", null)
+                                    .show();
+                        }
+                    } else {
+                        statusView.setText("Установлена последняя версия сервера: " + cur
+                                + (latest.isEmpty() ? "" : " (на GitHub: " + latest + ")") + ".");
+                    }
+                });
+            } catch (Exception e) {
+                final String msg = ApiClient.friendlyError(e);
+                postUi(() -> statusView.setText("Не удалось проверить обновления: " + msg));
+            }
+        });
+    }
+
+    private void applyServerUpdate(final TextView statusView) {
+        statusView.setText("Запускаю обновление сервера на ПК…");
+        io.execute(() -> {
+            try {
+                callPost("/api/update/apply", new JSONObject(), 60000);
+                postUi(() -> statusView.setText("Обновление запущено — сервер перезапустится через несколько секунд и подключится сам."));
+            } catch (Exception e) {
+                final String msg = ApiClient.friendlyError(e);
+                postUi(() -> statusView.setText("Не удалось запустить обновление: " + msg));
+            }
+        });
     }
 
     private String appVersion() {

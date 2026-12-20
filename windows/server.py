@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import ssl
 import subprocess
@@ -41,6 +42,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+import zipfile
 from collections import defaultdict, deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -79,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "6.2.0"
+VERSION = "6.3.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -151,6 +153,9 @@ DEFAULT_CONFIG = {
     "relay_secret": "",
     "relay_local_host": "",
     "relay_insecure": False,
+    "auto_update": True,
+    "update_interval_hours": 6,
+    "update_repo": "Mefisto122/PC-Remote-Control",
 }
 
 
@@ -560,6 +565,227 @@ def recent_activity(limit: int = 20) -> list[dict]:
 
 
 _load_activity()
+
+
+# --------------------------------------------------------------------------
+# Auto-update (like an app store): checks GitHub Releases, downloads the
+# Windows archive, verifies its SHA-256 digest and replaces the server files.
+# --------------------------------------------------------------------------
+
+UPDATE_REPO = os.environ.get("PCREMOTE_UPDATE_REPO", str(CFG.get("update_repo", "Mefisto122/PC-Remote-Control"))).strip()
+AUTO_UPDATE = str(os.environ.get("PCREMOTE_AUTO_UPDATE", "1" if CFG.get("auto_update", True) else "0")).lower() not in ("0", "false", "no", "off")
+UPDATE_INTERVAL_HOURS = max(1, int(CFG.get("update_interval_hours", 6)))
+UPDATE_ASSET = "PC-Remote-Control-Windows.zip"
+_update_lock = threading.Lock()
+
+
+def _version_tuple(text: str) -> tuple:
+    parts = []
+    for piece in re.split(r"[.\-+]", str(text).lstrip("vV")):
+        m = re.match(r"\d+", piece)
+        parts.append(int(m.group()) if m else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _github_token() -> str:
+    """Token for reading a private repository's releases: config (DPAPI), env or local gh CLI."""
+    blob = str(CFG.get("update_token_dpapi", "") or "")
+    if blob:
+        try:
+            token = unprotect_secret(blob).strip()
+            if token:
+                return token
+        except Exception:
+            pass
+    env = os.environ.get("PCREMOTE_UPDATE_TOKEN", "").strip()
+    if env:
+        return env
+    candidates = []
+    found = shutil.which("gh")
+    if found:
+        candidates.append(found)
+    local = os.environ.get("LOCALAPPDATA", "")
+    if local:
+        candidates.append(str(Path(local) / "pcremote-toolchain" / "gh" / "bin" / "gh.exe"))
+    for gh in candidates:
+        if not gh or not Path(gh).exists():
+            continue
+        try:
+            creation = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            proc = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=10, creationflags=creation)
+            token = (proc.stdout or "").strip()
+            if token:
+                return token
+        except Exception:
+            continue
+    return ""
+
+
+def _github_request(url: str, accept: str, timeout: int = 20):
+    headers = {"Accept": accept, "User-Agent": "PCRemote/" + VERSION, "X-GitHub-Api-Version": "2022-11-28"}
+    token = _github_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return urllib.request.Request(url, headers=headers)
+
+
+def check_for_update() -> dict:
+    """Asks GitHub for the latest release and compares it with the running version."""
+    result = {"current": VERSION, "latest": "", "available": False, "url": "", "asset_url": "",
+              "asset_name": UPDATE_ASSET, "digest": "", "auto_update": AUTO_UPDATE, "can_apply": False}
+    req = _github_request(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest", "application/vnd.github+json")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            release = json.loads(resp.read(1024 * 1024).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as err:
+        if err.code == 404 and not _github_token():
+            raise RuntimeError("репозиторий обновлений недоступен (нужен токен GitHub)")
+        raise RuntimeError(f"GitHub ответил HTTP {err.code}")
+    tag = str(release.get("tag_name", "")).strip().lstrip("vV")
+    result["latest"] = tag
+    result["url"] = str(release.get("html_url", ""))
+    for asset in release.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("name") == UPDATE_ASSET:
+            result["asset_url"] = str(asset.get("url", ""))
+            result["digest"] = str(asset.get("digest", "") or "")
+            break
+    result["available"] = bool(tag) and _version_tuple(tag) > _version_tuple(VERSION)
+    result["can_apply"] = bool(result["available"] and result["asset_url"] and getattr(sys, "frozen", False) and os.name == "nt")
+    return result
+
+
+def _download_update(info: dict) -> Path:
+    """Downloads the release archive, verifies its SHA-256 digest and unpacks it into a staging folder."""
+    url = str(info.get("asset_url", ""))
+    if not url:
+        raise RuntimeError("в релизе нет архива для Windows")
+    safe_tag = re.sub(r"[^0-9A-Za-z._-]", "", str(info.get("latest", "")) or "new") or "new"
+    staging = Path(tempfile.gettempdir()) / ("pcremote-update-" + safe_tag)
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    zip_path = staging / "update.zip"
+    req = _github_request(url, "application/octet-stream", timeout=120)
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=120) as resp, open(zip_path, "wb") as out:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            digest.update(chunk)
+    expected = str(info.get("digest", "") or "")
+    if expected.startswith("sha256:") and expected[7:].lower() != digest.hexdigest():
+        raise RuntimeError("контрольная сумма обновления не совпала")
+    files_dir = staging / "files"
+    files_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as archive:
+        for member in archive.infolist():
+            name = member.filename.replace("\\", "/")
+            if member.is_dir() or not name or name.startswith("/") or ".." in name.split("/") or ":" in name:
+                continue
+            target = files_dir / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as source, open(target, "wb") as out:
+                shutil.copyfileobj(source, out)
+    try:
+        zip_path.unlink()
+    except OSError:
+        pass
+    return files_dir
+
+
+# Runs in a detached PowerShell after the server exits: stops the watchdog and the
+# server, copies the new files over the install folder and starts START.bat again.
+_UPDATE_PS = r"""$ErrorActionPreference = 'SilentlyContinue'
+$install = '@INSTALL@'
+$stage = '@STAGE@'
+$log = Join-Path $stage 'apply.log'
+function Log($m) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) -Encoding UTF8 }
+Log ('start: install=' + $install)
+Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'cmd.exe' -and $_.CommandLine -like ('*' + $install + '*') -and $_.CommandLine -match 'START\.bat' } | ForEach-Object { Log ('stop watchdog ' + $_.ProcessId); Stop-Process -Id $_.ProcessId -Force }
+Start-Sleep -Milliseconds 600
+Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'PCRemoteServer.exe' -and $_.CommandLine -like ('*' + $install + '*') -and $_.CommandLine -notmatch '--unlock-agent' } | ForEach-Object { Log ('stop server ' + $_.ProcessId); Stop-Process -Id $_.ProcessId -Force }
+Start-Sleep -Seconds 2
+$ok = $true
+foreach ($f in Get-ChildItem -LiteralPath $stage -File) {
+    if ($f.Name -eq 'apply.log') { continue }
+    $dest = Join-Path $install $f.Name
+    Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+    $good = (Test-Path -LiteralPath $dest) -and ((Get-Item -LiteralPath $dest).Length -eq $f.Length)
+    if (-not $good -and $f.Name -eq 'PCRemoteServer.exe' -and (Test-Path -LiteralPath $dest)) {
+        Log 'exe copy failed, trying rename'
+        Move-Item -LiteralPath $dest -Destination ($dest + '.old') -Force
+        Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+        $good = (Test-Path -LiteralPath $dest) -and ((Get-Item -LiteralPath $dest).Length -eq $f.Length)
+        if (-not $good) { Move-Item -LiteralPath ($dest + '.old') -Destination $dest -Force }
+    }
+    if ($good) { Log ('copied: ' + $f.Name) } else { Log ('FAILED: ' + $f.Name); $ok = $false }
+}
+if (-not $ok) { Log 'update incomplete' }
+$bat = Join-Path $install 'START.bat'
+if (Test-Path -LiteralPath $bat) { Log 'starting START.bat'; Start-Process -FilePath $bat -WorkingDirectory $install -WindowStyle Minimized } else { Log 'START.bat missing'; Start-Process -FilePath (Join-Path $install 'PCRemoteServer.exe') -WorkingDirectory $install -WindowStyle Minimized }
+Start-Sleep -Seconds 2
+Copy-Item -LiteralPath $log -Destination (Join-Path $env:TEMP 'pcremote-update.log') -Force
+Remove-Item -LiteralPath $stage -Recurse -Force
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+"""
+
+
+def write_update_script(install_dir: Path, files_dir: Path) -> Path:
+    """Writes the PowerShell script that swaps the server files (kept separate for tests)."""
+    script = files_dir.parent / "apply-update.ps1"
+    text = _UPDATE_PS.replace("@INSTALL@", str(install_dir).replace("'", "''")).replace("@STAGE@", str(files_dir).replace("'", "''"))
+    script.write_text(text, encoding="utf-8-sig")
+    return script
+
+
+def apply_update(info: dict | None = None) -> dict:
+    """Downloads the latest release and hands over to the update script; the server then exits."""
+    if os.name != "nt":
+        raise RuntimeError("Автообновление поддерживается только в Windows")
+    if not getattr(sys, "frozen", False):
+        raise RuntimeError("Автообновление работает только для собранного PCRemoteServer.exe")
+    if info is None:
+        info = check_for_update()
+    if not info.get("available"):
+        return {"ok": True, "updated": False, "current": VERSION, "latest": info.get("latest", "")}
+    if not info.get("asset_url"):
+        raise RuntimeError("В последнем релизе нет архива для Windows")
+    with _update_lock:
+        files_dir = _download_update(info)
+        install_dir = Path(sys.executable).resolve().parent
+        script = write_update_script(install_dir, files_dir)
+        flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(script)],
+            creationflags=flags, close_fds=True, cwd=str(files_dir.parent),
+        )
+        note_activity(f"Обновление сервера: {VERSION} → {info['latest']} — установка запущена", ok=True)
+        threading.Timer(2.0, lambda: os._exit(0)).start()
+        return {"ok": True, "updated": True, "current": VERSION, "latest": info["latest"]}
+
+
+def _auto_update_loop() -> None:
+    """Background check every UPDATE_INTERVAL_HOURS; installs a newer release automatically."""
+    if not AUTO_UPDATE or BOOT_SERVER or AGENT_MODE or TYPE_PASSWORD_MODE:
+        return
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return
+    time.sleep(60)
+    while True:
+        try:
+            info = check_for_update()
+            if info.get("available") and info.get("asset_url"):
+                note_activity(f"Найдено обновление сервера {info['latest']} (установлено {VERSION}) — устанавливаю", ok=True)
+                apply_update(info)
+                return
+        except Exception as exc:
+            print(f"[обновление] проверка не удалась: {exc}", flush=True)
+        time.sleep(UPDATE_INTERVAL_HOURS * 3600)
 
 
 if os.name == "nt":
@@ -2016,6 +2242,11 @@ class Handler(BaseHTTPRequestHandler):
                 })
             if parsed.path == "/api/dashboard":
                 return self.send_json(200, dashboard_data())
+            if parsed.path == "/api/update/check":
+                try:
+                    return self.send_json(200, check_for_update())
+                except Exception as exc:
+                    return self.fail(502, "Не удалось проверить обновления: " + str(exc)[:200])
             if parsed.path == "/api/media":
                 return self.send_json(200, {"ok": True, "media": media_payload()})
             if parsed.path == "/api/power":
@@ -2257,6 +2488,12 @@ class Handler(BaseHTTPRequestHandler):
                 note_activity(detail)
                 result["ok"] = True
                 result["detail"] = detail
+                return self.send_json(200, result)
+            if parsed.path == "/api/update/apply":
+                try:
+                    result = apply_update()
+                except Exception as exc:
+                    return self.fail(400, "Не удалось установить обновление: " + str(exc)[:200])
                 return self.send_json(200, result)
             if parsed.path == "/api/ai":
                 # OpenAI-compatible AI request proxied through the PC (helps when the
@@ -2713,6 +2950,8 @@ def main() -> None:
         raise SystemExit(f"Не удалось занять порт {PORT}")
     if BOOT_SERVER:
         threading.Thread(target=_boot_watch, args=(threading.Event(),), daemon=True).start()
+    elif not AGENT_MODE and not TYPE_PASSWORD_MODE:
+        threading.Thread(target=_auto_update_loop, daemon=True).start()
     if RELAY_HOST:
         RelayTunnel(RELAY_LOCAL_HOST or RELAY_HOST, RELAY_PORT, RELAY_ROOM, RELAY_SECRET, PORT, RELAY_INSECURE).start()
         print(f"Встроенный туннель: релей {RELAY_HOST}:{RELAY_PORT}, комната {RELAY_ROOM}", flush=True)
