@@ -337,11 +337,11 @@ def find_window(query: str | None = None, active: bool = False) -> dict | None:
         for v in variants:
             if proc == v:
                 score = max(score, 100)
-            elif v and v in proc:
+            elif len(v) >= 3 and v in proc:
                 score = max(score, 80)
-            elif v and v in title:
+            elif len(v) >= 3 and v in title:
                 score = max(score, 60)
-            elif proc and proc in v:
+            elif len(proc) >= 3 and proc in v:
                 score = max(score, 50)
         if score and w["foreground"]:
             score += 3
@@ -586,6 +586,8 @@ def search_apps(query: str, limit: int = 8) -> list[dict]:
     for app in app_index():
         name = _norm(app["name"])
         exe = app.get("exe", "")
+        if len(name) < 3 and len(exe) < 3:
+            continue
         score = 0
         for v in variants:
             if not v:
@@ -596,7 +598,7 @@ def search_apps(query: str, limit: int = 8) -> list[dict]:
                 score = max(score, 85)
             elif v in name or (exe and v in exe):
                 score = max(score, 70)
-            elif name and name in v:
+            elif len(name) >= 4 and name in v:
                 score = max(score, 55)
             else:
                 words = [w for w in re.split(r"[\s\-_]+", v) if len(w) >= 3]
@@ -726,10 +728,15 @@ def close_application(name: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def _volume_interface():
+    """Master endpoint volume. Supports both the classic pycaw (IMMDevice.Activate)
+    and the 2024+ pycaw API where GetSpeakers() returns an AudioDevice with .EndpointVolume."""
+    from pycaw.pycaw import AudioUtilities
+    device = AudioUtilities.GetSpeakers()
+    if hasattr(device, "EndpointVolume"):
+        return device.EndpointVolume
     from comtypes import CLSCTX_ALL
     from ctypes import POINTER, cast
-    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-    device = AudioUtilities.GetSpeakers()
+    from pycaw.pycaw import IAudioEndpointVolume
     interface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
     return cast(interface, POINTER(IAudioEndpointVolume))
 
@@ -742,7 +749,7 @@ def get_volume() -> dict:
         muted = bool(volume.GetMute())
         return {"ok": True, "level": level, "muted": muted}
     except Exception as exc:
-        raise RuntimeError("Управление громкостью недоступно (не установлен pycaw)") from exc
+        raise RuntimeError(f"Управление громкостью недоступно: {exc}") from exc
 
 
 def set_volume(level: int) -> dict:
@@ -757,7 +764,7 @@ def set_volume(level: int) -> dict:
         return {"ok": True, "level": actual, "verified": verified,
                 "detail": f"Громкость {actual}%" + ("" if verified else " (не удалось подтвердить)")}
     except Exception as exc:
-        raise RuntimeError("Управление громкостью недоступно (не установлен pycaw)") from exc
+        raise RuntimeError(f"Управление громкостью недоступно: {exc}") from exc
 
 
 def mute_volume(muted: bool) -> dict:
@@ -770,7 +777,7 @@ def mute_volume(muted: bool) -> dict:
         return {"ok": True, "muted": actual, "verified": actual == muted,
                 "detail": "Звук выключен" if actual else "Звук включён"}
     except Exception as exc:
-        raise RuntimeError("Управление звуком недоступно (не установлен pycaw)") from exc
+        raise RuntimeError(f"Управление звуком недоступно: {exc}") from exc
 
 
 def set_app_volume(app_query: str, level: int | None = None, muted: bool | None = None) -> dict:
@@ -778,7 +785,7 @@ def set_app_volume(app_query: str, level: int | None = None, muted: bool | None 
     try:
         from pycaw.pycaw import AudioUtilities
     except Exception as exc:
-        raise RuntimeError("Управление громкостью приложений недоступно (не установлен pycaw)") from exc
+        raise RuntimeError(f"Управление громкостью приложений недоступно: {exc}") from exc
     variants = _alias_query(app_query)
     matched = []
     for session in AudioUtilities.GetAllSessions():

@@ -78,7 +78,8 @@ jobs:
             --hidden-import pygetwindow --hidden-import pymsgbox --hidden-import pyrect ^
             --hidden-import pyperclip --hidden-import psutil ^
             --hidden-import comtypes --hidden-import comtypes.stream ^
-            --hidden-import pycaw --hidden-import pycaw.pycaw --hidden-import pycaw.api.audiometer ^
+            --hidden-import pycaw --hidden-import pycaw.pycaw --hidden-import pycaw.utils ^
+            --hidden-import pycaw.api.endpointvolume --hidden-import pycaw.api.audioclient ^
             --collect-submodules comtypes ^
             server.py
           pyinstaller --noconfirm --clean --onefile --console --name PCRemoteRelay --icon app.ico --paths ..\relay ..\relay\relay_server.py
