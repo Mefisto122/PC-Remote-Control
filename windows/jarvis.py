@@ -727,6 +727,15 @@ def close_application(name: str) -> dict:
 # AudioManager (pycaw optional) and MediaManager
 # ---------------------------------------------------------------------------
 
+def _com_init():
+    """Initializes COM for the current worker thread (each HTTP request runs in its own thread)."""
+    try:
+        import comtypes
+        comtypes.CoInitialize()
+    except Exception:
+        pass
+
+
 def _volume_interface():
     """Master endpoint volume. Supports both the classic pycaw (IMMDevice.Activate)
     and the 2024+ pycaw API where GetSpeakers() returns an AudioDevice with .EndpointVolume."""
@@ -744,6 +753,7 @@ def _volume_interface():
 def get_volume() -> dict:
     _require_windows()
     try:
+        _com_init()
         volume = _volume_interface()
         level = round(float(volume.GetMasterVolumeLevelScalar()) * 100)
         muted = bool(volume.GetMute())
@@ -756,6 +766,7 @@ def set_volume(level: int) -> dict:
     _require_windows()
     level = max(0, min(100, int(level)))
     try:
+        _com_init()
         volume = _volume_interface()
         volume.SetMasterVolumeLevelScalar(level / 100.0, None)
         time.sleep(0.1)
@@ -770,6 +781,7 @@ def set_volume(level: int) -> dict:
 def mute_volume(muted: bool) -> dict:
     _require_windows()
     try:
+        _com_init()
         volume = _volume_interface()
         volume.SetMute(1 if muted else 0, None)
         time.sleep(0.1)
@@ -782,6 +794,7 @@ def mute_volume(muted: bool) -> dict:
 
 def set_app_volume(app_query: str, level: int | None = None, muted: bool | None = None) -> dict:
     _require_windows()
+    _com_init()
     try:
         from pycaw.pycaw import AudioUtilities
     except Exception as exc:
