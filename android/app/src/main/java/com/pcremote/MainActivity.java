@@ -603,26 +603,22 @@ public class MainActivity extends Activity {
         profiles = Profile.loadAll(this);
         LinearLayout root = screenRoot();
 
-        // Hero header
-        LinearLayout hero = new LinearLayout(this);
+        // Hero header: 3D hologram, gradient surface and animated glow rim
+        GlowCard hero = new GlowCard(this, 26f, ui.whiteGlow());
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(16));
+        hero.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
         hero.setBackground(ui.heroGradient(26));
         hero.setElevation(ui.dp(3));
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         heroLp.setMargins(0, ui.dp(4), 0, ui.dp(8));
         hero.setLayoutParams(heroLp);
         LinearLayout heroRow = ui.row();
-        LinearLayout logo = new LinearLayout(this);
-        logo.setGravity(Gravity.CENTER);
-        logo.setBackground(ui.rounded(Color.argb(46, 255, 255, 255), 15));
-        ImageView logoIcon = new ImageView(this);
-        logoIcon.setImageResource(R.drawable.ic_launcher_foreground);
-        logoIcon.setImageTintList(ColorStateList.valueOf(Color.WHITE));
-        logo.addView(logoIcon, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-        heroRow.addView(logo, new LinearLayout.LayoutParams(ui.dp(54), ui.dp(54)));
+        HoloOrbView heroOrb = new HoloOrbView(this, Color.WHITE, Color.rgb(170, 255, 244), Color.rgb(214, 202, 255));
+        heroOrb.setRunning(true);
+        heroOrb.setContentDescription("PC Remote Control");
+        heroRow.addView(heroOrb, new LinearLayout.LayoutParams(ui.dp(84), ui.dp(84)));
         LinearLayout heroText = ui.column();
-        heroText.setPadding(ui.dp(14), 0, 0, 0);
+        heroText.setPadding(ui.dp(8), 0, 0, 0);
         TextView heroTitle = ui.bold("PC Remote Control", 21, Color.WHITE);
         heroText.addView(heroTitle);
         TextView heroSub = ui.text("Управление компьютером с телефона", 13, Color.argb(210, 255, 255, 255));
@@ -645,12 +641,12 @@ public class MainActivity extends Activity {
         if (profiles.isEmpty()) {
             LinearLayout empty = ui.card();
             empty.setGravity(Gravity.CENTER);
-            ImageView icon = new ImageView(this);
-            icon.setImageResource(R.drawable.ic_computer);
-            icon.setImageTintList(ColorStateList.valueOf(ui.accent()));
-            empty.addView(icon, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-            TextView title = ui.bold("Пока нет компьютеров", 17, ui.text());
-            title.setPadding(0, ui.dp(10), 0, ui.dp(4));
+            empty.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(20));
+            HoloOrbView orb = new HoloOrbView(this, ui.accent(), ui.accent2(), ui.teal());
+            orb.setRunning(true);
+            empty.addView(orb, new LinearLayout.LayoutParams(ui.dp(200), ui.dp(200)));
+            TextView title = ui.bold("Подключите свой компьютер", 18, ui.text());
+            title.setPadding(0, ui.dp(6), 0, ui.dp(6));
             empty.addView(title);
             TextView sub = ui.caption("Нажмите «Добавить компьютер» и введите адрес и PIN из окна сервера на ПК.");
             sub.setGravity(Gravity.CENTER);
