@@ -813,6 +813,9 @@ public class MainActivity extends Activity {
         TextView aiHelp = ui.caption("Как включить бесплатно: зарегистрируйтесь на openrouter.ai → Keys → Create Key, вставьте ключ сюда, в поле «Модель» укажите модель с пометкой :free, например meta-llama/llama-3.3-70b-instruct:free или google/gemini-2.0-flash-exp:free. Если используете Groq (api.groq.com/openai/v1/chat/completions), модель должна существовать в консоли Groq — устаревшее имя модели даёт ошибку HTTP 404. Проверить настройки можно на экране «Голос» кнопкой «Проверить ИИ»: при ошибке показывается точный код и текст от сервера ИИ.");
         aiHelp.setPadding(0, ui.dp(4), 0, ui.dp(8));
         aiCard.addView(aiHelp);
+        TextView loadModels = ui.secondary("Список моделей с сервера ИИ", R.drawable.ic_refresh);
+        loadModels.setOnClickListener(v -> fetchAiModels(aiUrl, aiModel, aiKey));
+        aiCard.addView(loadModels);
         TextView saveAi = ui.soft("Сохранить настройки ИИ", R.drawable.ic_check);
         saveAi.setOnClickListener(v -> {
             prefs.edit()
@@ -3083,6 +3086,127 @@ public class MainActivity extends Activity {
         return t.trim();
     }
 
+    private static String aiErrorHint(int code) {
+        switch (code) {
+            case 401: return "Неверный или отозванный API-ключ.";
+            case 402: return "Недостаточно средств на счёте провайдера.";
+            case 403: return "Доступ запрещён: у ключа нет доступа к этой модели или запрос заблокирован провайдером. Проверьте ключ и выберите модель из списка.";
+            case 404: return "Модель не найдена. Выберите актуальную модель кнопкой «Список моделей».";
+            case 429: return "Лимит запросов исчерпан. Подождите или выберите другую модель.";
+            default: return "";
+        }
+    }
+
+    /** Builds a readable description of an AI provider HTTP error (message + host + model + hint). */
+    static String describeAiHttpError(int code, String response, String url, String model) {
+        String detail = "";
+        String raw = response == null ? "" : response.trim();
+        try {
+            JSONObject err = new JSONObject(raw);
+            Object e = err.opt("error");
+            if (e instanceof JSONObject) {
+                JSONObject eo = (JSONObject) e;
+                detail = eo.optString("message", "");
+                if (detail.isEmpty()) detail = eo.optString("code", "");
+                if (detail.isEmpty()) detail = eo.toString();
+            } else if (e != null) {
+                detail = String.valueOf(e);
+            }
+            if (detail.isEmpty()) detail = err.optString("message", "");
+        } catch (Exception ignored) {
+            detail = raw;
+        }
+        detail = detail.replaceAll("\\s+", " ").trim();
+        if (detail.length() > 180) detail = detail.substring(0, 180) + "…";
+        String host = url == null ? "" : url;
+        try { host = new java.net.URL(url).getHost(); } catch (Exception ignored) { }
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP ").append(code);
+        if (!detail.isEmpty()) sb.append(": ").append(detail);
+        sb.append(" (").append(host);
+        if (model != null && !model.isEmpty()) sb.append(" · ").append(model);
+        sb.append(")");
+        String hint = aiErrorHint(code);
+        if (!hint.isEmpty()) sb.append(". ").append(hint);
+        return sb.toString();
+    }
+
+    /** Loads the list of models available for the current key and lets the user pick one. */
+    private void fetchAiModels(final EditText aiUrlField, final EditText aiModelField, final EditText aiKeyField) {
+        final String url = aiUrlField.getText().toString().trim();
+        final String key = aiKeyField.getText().toString().trim();
+        if (url.isEmpty() || key.isEmpty()) {
+            Toast.makeText(this, "Сначала укажите адрес API и ключ", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String base = url;
+        if (base.endsWith("/chat/completions")) base = base.substring(0, base.length() - "/chat/completions".length());
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        final String modelsUrl = base + "/models";
+        Toast.makeText(this, "Загружаю список моделей…", Toast.LENGTH_SHORT).show();
+        try {
+            io.execute(() -> {
+                try {
+                    java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(modelsUrl).openConnection();
+                    connection.setRequestMethod("GET");
+                    connection.setConnectTimeout(8000);
+                    connection.setReadTimeout(15000);
+                    connection.setRequestProperty("Authorization", "Bearer " + key);
+                    int code = connection.getResponseCode();
+                    InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                    if (stream != null) {
+                        byte[] chunk = new byte[8192];
+                        int count;
+                        while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
+                        stream.close();
+                    }
+                    connection.disconnect();
+                    String response = new String(buffer.toByteArray(), "UTF-8");
+                    if (code < 200 || code >= 300) {
+                        throw new java.io.IOException(describeAiHttpError(code, response, modelsUrl, ""));
+                    }
+                    JSONObject json = new JSONObject(response);
+                    JSONArray data = json.optJSONArray("data");
+                    final List<String> ids = new ArrayList<>();
+                    if (data != null) {
+                        for (int i = 0; i < data.length(); i++) {
+                            JSONObject o = data.optJSONObject(i);
+                            if (o == null) continue;
+                            String id = o.optString("id", "");
+                            if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
+                        }
+                    }
+                    if (ids.isEmpty()) throw new java.io.IOException("Провайдер не вернул список моделей");
+                    java.util.Collections.sort(ids, (a, b) -> {
+                        boolean fa = a.contains(":free");
+                        boolean fb = b.contains(":free");
+                        if (fa != fb) return fa ? -1 : 1;
+                        return a.compareTo(b);
+                    });
+                    final List<String> shown = ids.size() > 100 ? new ArrayList<>(ids.subList(0, 100)) : ids;
+                    postUi(() -> new AlertDialog.Builder(this)
+                            .setTitle("Модели с сервера ИИ (" + ids.size() + ")")
+                            .setItems(shown.toArray(new String[0]), (d, which) -> {
+                                aiModelField.setText(shown.get(which));
+                                Toast.makeText(this, "Модель выбрана — нажмите «Сохранить настройки ИИ»", Toast.LENGTH_LONG).show();
+                            })
+                            .setNegativeButton("Закрыть", null)
+                            .show());
+                } catch (Exception e) {
+                    final String msg = ApiClient.friendlyError(e);
+                    postUi(() -> new AlertDialog.Builder(this)
+                            .setTitle("Не удалось получить модели")
+                            .setMessage(msg)
+                            .setPositiveButton("OK", null)
+                            .show());
+                }
+            });
+        } catch (Throwable t) {
+            Toast.makeText(this, "Не удалось запустить запрос: " + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void askAi(final String phrase, final boolean fromVoice, final boolean fallbackToRules) {
         final String url = prefs.getString("ai_url", "");
         final String key = prefs.getString("ai_key", "");
@@ -3126,7 +3250,7 @@ public class MainActivity extends Activity {
                     connection.disconnect();
                     String response = new String(buffer.toByteArray(), "UTF-8");
                     if (code < 200 || code >= 300) {
-                        throw new java.io.IOException("ИИ: HTTP " + code + (response.length() > 0 ? " " + response.substring(0, Math.min(160, response.length())) : ""));
+                        throw new java.io.IOException("ИИ: " + describeAiHttpError(code, response, url, model));
                     }
                     JSONObject json = new JSONObject(response);
                     String content = stripMarkdownFences(json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", ""));
