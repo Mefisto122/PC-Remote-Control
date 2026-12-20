@@ -1,4 +1,4 @@
-# PC Remote Control 6.7.0 — JARVIS ULTIMATE
+# PC Remote Control 6.7.1 — JARVIS ULTIMATE
 
 Единая собственная система управления своим Windows-компьютером с Android-телефона (Samsung). Состоит из двух частей одного продукта:
 

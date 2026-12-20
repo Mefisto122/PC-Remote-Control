@@ -376,7 +376,7 @@ public class Ui {
         view.animate().cancel();
         view.setAlpha(0f);
         view.setTranslationY(dp(14));
-        view.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
+        view.animate().alpha(1f).translationY(0f).translationX(0f).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             int count = Math.min(group.getChildCount(), 14);

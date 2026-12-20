@@ -1949,8 +1949,8 @@ public class MainActivity extends Activity {
         if (homeMode) {
             buildHome();
             startDashboardPolling();
+            prepareSlide(direction);
             ui.animateIn(contentBox);
-            slideContentIn(direction);
             return;
         }
         LinearLayout head = ui.row();
@@ -1981,16 +1981,19 @@ public class MainActivity extends Activity {
             case 9: buildNetworkTab(); break;
             default: buildVoiceTab(); break;
         }
+        prepareSlide(direction);
         ui.animateIn(contentBox);
-        slideContentIn(direction);
     }
 
-    /** Slides the tab content in from the side matching the navigation direction. */
-    private void slideContentIn(int direction) {
+    /**
+     * Sets the horizontal offset the tab content slides in from. Must be called BEFORE
+     * Ui.animateIn(contentBox): animateIn runs one ViewPropertyAnimator for alpha,
+     * translationY and translationX, so cancelling it here would leave content invisible.
+     */
+    private void prepareSlide(int direction) {
         if (contentBox == null) return;
         contentBox.animate().cancel();
         contentBox.setTranslationX(direction * ui.dp(34));
-        contentBox.animate().translationX(0f).setDuration(300).setInterpolator(new DecelerateInterpolator(1.8f)).start();
     }
 
     // -- Home dashboard -------------------------------------------------
