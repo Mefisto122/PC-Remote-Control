@@ -72,8 +72,13 @@ except ImportError:  # pragma: no cover
     Image = None
     ImageGrab = None
 
+try:
+    import jarvis  # JARVIS 4.0: apps / monitors / windows / audio / media / files / system
+except Exception:  # pragma: no cover
+    jarvis = None
+
 APP_NAME = "PC Remote Control"
-VERSION = "3.4.0"
+VERSION = "4.0.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -1829,6 +1834,7 @@ class Handler(BaseHTTPRequestHandler):
                     "fingerprint": FINGERPRINT_SHORT,
                     "time": int(now()),
                     "boot": BOOT_SERVER,
+                    "jarvis": jarvis is not None,
                 })
             if parsed.path == "/":
                 return self.send_json(200, {
@@ -1853,6 +1859,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "power": power_state()})
             if parsed.path == "/api/stats":
                 return self.send_json(200, {"ok": True, "stats": system_stats()})
+            if parsed.path == "/api/monitors":
+                if jarvis is None:
+                    return self.fail(501, "JARVIS-модуль недоступен на сервере")
+                monitors = jarvis.list_monitors()
+                return self.send_json(200, {"ok": True, "monitors": monitors, "count": len(monitors)})
+            if parsed.path == "/api/windows":
+                if jarvis is None:
+                    return self.fail(501, "JARVIS-модуль недоступен на сервере")
+                windows = jarvis.list_windows()
+                return self.send_json(200, {"ok": True, "windows": windows[:80], "count": len(windows)})
+            if parsed.path == "/api/apps":
+                if jarvis is None:
+                    return self.fail(501, "JARVIS-модуль недоступен на сервере")
+                query = parse_qs(parsed.query).get("q", [""])[0]
+                apps = jarvis.search_apps(query, 10) if query else jarvis.app_index()[:60]
+                return self.send_json(200, {"ok": True, "apps": [{"name": a["name"], "exe": a.get("exe", "")} for a in apps]})
             if parsed.path == "/api/clipboard":
                 return self.send_json(200, {"ok": True, "text": read_clipboard()[:100_000]})
             if parsed.path == "/api/files":
@@ -1987,6 +2009,92 @@ class Handler(BaseHTTPRequestHandler):
                     raise
                 note_activity(detail)
                 return self.send_json(200, {"ok": True, "detail": detail})
+            # ---- JARVIS 4.0: apps, windows, monitors, audio, media, files, system ----
+            if parsed.path.startswith("/api/apps/") or parsed.path.startswith("/api/windows/") \
+                    or parsed.path in ("/api/volume", "/api/media", "/api/files/open", "/api/files/search",
+                                       "/api/files/mkdir", "/api/files/rename", "/api/files/move", "/api/system"):
+                if jarvis is None:
+                    return self.fail(501, "JARVIS-модуль недоступен на сервере")
+                body = json_body(self)
+                try:
+                    if parsed.path == "/api/apps/open":
+                        name = str(body.get("name", ""))
+                        new_instance = bool(body.get("new_instance"))
+                        monitor = body.get("monitor")
+                        result = jarvis.open_app(name, new_instance=new_instance,
+                                                 monitor=str(monitor) if monitor not in (None, "") else None)
+                    elif parsed.path == "/api/apps/close":
+                        result = jarvis.close_application(str(body.get("name", "")))
+                    elif parsed.path == "/api/windows/move":
+                        query = str(body.get("app", "") or body.get("title", "")).strip()
+                        active = bool(body.get("active"))
+                        win = jarvis.find_window(query or None, active=active)
+                        if win is None:
+                            raise RuntimeError("Не нашёл подходящее окно" + (f" для «{query}»" if query else ""))
+                        result = jarvis.move_window(win["hwnd"], body.get("monitor", "next"),
+                                                    str(body.get("mode", "normal")))
+                        result["app"] = win["process"]
+                        result["detail"] = (f"Переместил {win['title']} на монитор {result['monitor']}"
+                                            + ("" if result["verified"] else " (проверка не подтвердила перемещение)"))
+                    elif parsed.path == "/api/windows/action":
+                        action = str(body.get("action", "")).lower().strip()
+                        if action in ("minimize_all", "show_desktop"):
+                            result = jarvis.minimize_all()
+                        else:
+                            query = str(body.get("app", "") or body.get("title", "")).strip()
+                            active = bool(body.get("active"))
+                            win = jarvis.find_window(query or None, active=active)
+                            if win is None:
+                                raise RuntimeError("Не нашёл подходящее окно" + (f" для «{query}»" if query else ""))
+                            result = jarvis.window_action(win["hwnd"], action)
+                            result["app"] = win["process"]
+                            result["detail"] = {"maximize": f"Развернул {win['title']}",
+                                                "minimize": f"Свернул {win['title']}",
+                                                "restore": f"Восстановил {win['title']}",
+                                                "close": f"Закрыл {win['title']}",
+                                                "focus": f"Активировал {win['title']}"}.get(action, "Готово")
+                    elif parsed.path == "/api/volume":
+                        app_name = str(body.get("app", "")).strip()
+                        if "mute" in body and body.get("mute") is not None:
+                            muted = bool(body.get("mute"))
+                            result = jarvis.set_app_volume(app_name, muted=muted) if app_name else jarvis.mute_volume(muted)
+                        elif "level" in body and body.get("level") is not None:
+                            level = int(body.get("level"))
+                            result = jarvis.set_app_volume(app_name, level=level) if app_name else jarvis.set_volume(level)
+                        elif "delta" in body and body.get("delta") is not None:
+                            delta = max(-100, min(100, int(body.get("delta"))))
+                            if app_name:
+                                raise ValueError("Изменение на шаг для приложения не поддерживается — укажите уровень")
+                            current = jarvis.get_volume()["level"]
+                            result = jarvis.set_volume(current + delta)
+                        else:
+                            result = jarvis.get_volume()
+                    elif parsed.path == "/api/media":
+                        result = jarvis.media_control(str(body.get("action", "")))
+                    elif parsed.path == "/api/files/open":
+                        result = jarvis.open_folder(str(body.get("folder", "")))
+                    elif parsed.path == "/api/files/search":
+                        result = jarvis.search_files(str(body.get("query", "")))
+                    elif parsed.path == "/api/files/mkdir":
+                        result = jarvis.mkdir(str(body.get("parent", "")), str(body.get("name", "")))
+                    elif parsed.path == "/api/files/rename":
+                        if not body.get("confirm"):
+                            raise ValueError("Требуется подтверждение переименования")
+                        result = jarvis.rename_path(str(body.get("path", "")), str(body.get("new_name", "")))
+                    elif parsed.path == "/api/files/move":
+                        if not body.get("confirm"):
+                            raise ValueError("Требуется подтверждение перемещения")
+                        result = jarvis.move_path(str(body.get("path", "")), str(body.get("destination", "")))
+                    else:
+                        result = jarvis.open_system(str(body.get("what", "")))
+                except Exception as exc:
+                    note_activity(f"JARVIS {parsed.path}: {exc}", ok=False)
+                    raise
+                detail = str(result.get("detail", "Готово"))
+                note_activity(detail)
+                result["ok"] = True
+                result["detail"] = detail
+                return self.send_json(200, result)
             if parsed.path == "/api/windows_password":
                 body = json_body(self)
                 password = str(body.get("password", ""))

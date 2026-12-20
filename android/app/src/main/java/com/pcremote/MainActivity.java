@@ -204,6 +204,11 @@ public class MainActivity extends Activity {
     private long voiceStartedAt = 0;
     private int voiceFastFailures = 0;
     private boolean resumeVoiceAfterDialog = false;
+    private final Jarvis jarvis = new Jarvis();
+    private final Jarvis.ContextState jarvisCtx = new Jarvis.ContextState();
+    private Jarvis.Plan pendingPlan;
+    private Switch wakeWordSwitch;
+    private TextView jarvisLastView;
     private final Runnable voiceRestart = new Runnable() {
         @Override public void run() {
             if (screen != SCREEN_CONTROL || currentTab != 7 || voice == null || destroyed) return;
@@ -1072,7 +1077,7 @@ public class MainActivity extends Activity {
         if (speakNextResult) {
             speakNextResult = false;
             String speech = detail != null && !detail.isEmpty() ? detail : (label == null ? "Готово" : label);
-            if (speech.equalsIgnoreCase("Клик")) speech = "Кликнула";
+            if (speech.equalsIgnoreCase("Клик")) speech = "Кликнул";
             speakReply(speech);
         }
     }
@@ -1814,7 +1819,7 @@ public class MainActivity extends Activity {
                     if (ttsSpeaking) return;
                     long elapsed = voiceStartedAt > 0 ? SystemClock.elapsedRealtime() - voiceStartedAt : 99999;
                     boolean quietError = message == null || message.isEmpty();
-                    boolean fastFailure = elapsed < 1300 && (quietError || message.startsWith("Не расслышала"));
+                    boolean fastFailure = elapsed < 1300 && (quietError || message.startsWith("Не расслышал"));
                     if (fastFailure) {
                         voiceFastFailures++;
                         if (voiceFastFailures >= 2) {
@@ -2066,6 +2071,17 @@ public class MainActivity extends Activity {
             + "label — короткое описание действия на русском. dangerous=true только для shutdown, restart, sleep, hibernate. "
             + "repeat — сколько раз повторить действие (1..10, например «громче на пять» → volumeup, repeat 5). "
             + "Примеры: «включи любую песню в яндекс музыке» → app, yandex_music_play; «включи песню кино» → app, yandex_music_search, query «кино»; «включи яндекс музыку с приложения Яндекс Музыка» → app, yandex_music; «выключи/закрой яндекс музыку» → app_close, yandex_music; «открой ютуб» → app, youtube; «открой стим» → app, start_menu, query «Steam»; «открой сайт вконтакте» → app, web_open, query «https://vk.com»; «сделай скриншот» → action, screenshot; «выведи окно на другой монитор» → action, monitor_next; «верни окно на первый монитор» → action, monitor_prev; «разверни окно» → action, maximize; «сверни окно» → action, minimize. "
+            + "JARVIS 4.0 — составные команды: если пользователь просит несколько действий подряд (например «открой Telegram, перенеси его на второй монитор, включи музыку, сделай звук потише»), верни {\"steps\":[ ... ]} — массив шагов, каждый шаг — объект того же формата {kind, value, query, label, dangerous}. Дополнительные kind для JARVIS 4.0: "
+            + "app_open — value название любой установленной программы (если попросили «в новом окне» — добавь \"new_instance\":true); "
+            + "window_move — value монитор (next, prev, left, right, primary, secondary, current или номер 1..4), query название приложения или пусто для активного окна, mode: normal, left_half, right_half, center, maximized; "
+            + "window_action — value maximize, minimize, restore, close, focus, minimize_all, query приложение или пусто для активного окна; "
+            + "volume — value число 0..100, «+10», «-10», mute, unmute; query приложение для громкости отдельной программы или пусто; "
+            + "media — value playpause, nexttrack, prevtrack, stop; "
+            + "files_open — value downloads, documents, desktop, pictures, videos, music; files_search — value часть имени файла; files_mkdir — value имя папки, query родительская папка или пусто; files_rename — value «путь|новое имя», dangerous true; files_move — value «путь|папка назначения», dangerous true; "
+            + "system — value settings, display, sound, bluetooth, wifi, network, taskmgr, explorer. "
+            + "Местоимения «его/её/это окно» в window_move/window_action относятся к приложению из предыдущего шага — укажи его название в query. "
+            + "Пример: «открой Telegram, перенеси его на второй монитор, включи музыку, сделай звук потише» → {\"steps\":[{\"kind\":\"app_open\",\"value\":\"Telegram\",\"label\":\"Открыть Telegram\"},{\"kind\":\"window_move\",\"value\":\"secondary\",\"query\":\"Telegram\",\"label\":\"Перенести Telegram на второй монитор\"},{\"kind\":\"app\",\"value\":\"yandex_music_play\",\"label\":\"Включить музыку\"},{\"kind\":\"volume\",\"value\":\"-10\",\"label\":\"Тише на 10%\"}]}. "
+            + "Для одной простой команды можно вернуть один объект без steps. "
             + "Всегда возвращай ТОЛЬКО kind из списка выше и value строго из списка — никаких своих названий вроде openApp, close_app, play_music, command. "
             + "Если пользователь просит открыть программу — используй start_menu с её названием, не отказывайся. "
             + "Если просьба в принципе невыполнима этими командами (например, что-то купить или изменить в самой программе) — честно скажи об этом в kind=chat. "
@@ -2100,17 +2116,48 @@ public class MainActivity extends Activity {
                 voiceResultView.setText(reply);
                 voiceResultView.setTextColor(ui.text());
             }
-            if (voiceStateView != null) {
-                voiceStateView.setText("Слушаю команду…");
-                voiceStateView.setTextColor(ui.accent());
-            }
+            setJarvisState("Слушаю команду…", ui.accent());
             speakReply(reply);
             if (!ttsSpeaking) scheduleVoiceRestart(300);
             return;
         }
         wakeListening = false;
+        // Pending confirmation: "подтверждаю" / "отмена".
+        if (pendingPlan != null) {
+            if (Jarvis.isConfirm(phrase)) {
+                Jarvis.Plan plan = pendingPlan;
+                pendingPlan = null;
+                executeJarvisPlan(plan, fromVoice, text, true);
+                return;
+            }
+            if (Jarvis.isCancel(phrase)) {
+                pendingPlan = null;
+                if (voiceResultView != null) {
+                    voiceResultView.setText("Отменено, сэр.");
+                    voiceResultView.setTextColor(ui.text());
+                }
+                setJarvisState("Готов", ui.muted());
+                speakReply("Отменено, сэр.");
+                return;
+            }
+            pendingPlan = null;
+        }
+        // Cancel / stop while listening.
+        if (Jarvis.isCancel(phrase)) {
+            jarvis.clearPending();
+            autoRestartVoice = false;
+            wakeListening = false;
+            stopVoice();
+            if (voiceResultView != null) {
+                voiceResultView.setText("Отменено, сэр.");
+                voiceResultView.setTextColor(ui.text());
+            }
+            speakReply("Отменено, сэр.");
+            return;
+        }
+        setJarvisState("Думаю…", ui.accent());
         // AI-first: when an AI assistant is configured, every phrase goes to it;
-        // the built-in parser stays as an instant fallback when AI is off or unreachable.
+        // the built-in Jarvis planner stays as an instant fallback when AI is off or unreachable.
         if (aiConfigured()) {
             if (voiceResultView != null) {
                 voiceResultView.setText("«" + text + "» → думаю…");
@@ -2119,12 +2166,169 @@ public class MainActivity extends Activity {
             askAi(phrase, fromVoice, true);
             return;
         }
-        VoiceCommands.Command cmd = VoiceCommands.parse(phrase);
-        if ("ai".equals(cmd.kind)) {
-            showAiNotConfigured(fromVoice);
+        Jarvis.Plan plan = jarvis.parse(phrase, jarvisCtx);
+        executeJarvisPlan(plan, fromVoice, text, false);
+    }
+
+    /** Updates the JARVIS state line on the Voice screen. */
+    private void setJarvisState(final String state, final int color) {
+        uiHandler.post(() -> {
+            if (destroyed || voiceStateView == null) return;
+            voiceStateView.setText(state);
+            voiceStateView.setTextColor(color);
+        });
+    }
+
+    private void updateJarvisContext(Jarvis.Step step, JSONObject result) {
+        if (result == null) return;
+        try {
+            String path = step.path == null ? "" : step.path;
+            if (path.equals("/api/apps/open")) {
+                String app = result.optString("app", step.body.optString("name", ""));
+                if (!app.isEmpty()) jarvisCtx.lastApp = app;
+                String win = result.optString("window", "");
+                if (!win.isEmpty()) jarvisCtx.lastTitle = win;
+            } else if (path.equals("/api/open")) {
+                String app = step.body.optString("app", "");
+                if (!app.isEmpty() && !step.body.optBoolean("close", false)) jarvisCtx.lastApp = app;
+            } else if (path.equals("/api/windows/move") || path.equals("/api/windows/action")) {
+                String app = result.optString("app", "");
+                if (!app.isEmpty()) jarvisCtx.lastApp = app;
+                String win = result.optString("window", "");
+                if (!win.isEmpty()) jarvisCtx.lastTitle = win;
+            } else if (path.equals("/api/files/open")) {
+                String folder = result.optString("path", "");
+                if (!folder.isEmpty()) jarvisCtx.lastFolder = folder;
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /**
+     * Executes a JARVIS plan step by step on the ordered IO thread.
+     * Every step is a typed server call; results are verified by the server and reported honestly.
+     */
+    private void executeJarvisPlan(final Jarvis.Plan plan, final boolean fromVoice, final String sourceText, final boolean confirmed) {
+        if (plan == null || destroyed) return;
+        speakNextResult = false;
+        if (plan.steps.isEmpty()) {
+            final String msg = !plan.clarification.isEmpty() ? plan.clarification
+                    : (!plan.reply.isEmpty() ? plan.reply : "Не понял команду, сэр.");
+            final boolean question = !plan.clarification.isEmpty();
+            if (voiceResultView != null) {
+                voiceResultView.setText(msg);
+                voiceResultView.setTextColor(question ? ui.warning() : ui.text());
+            }
+            setJarvisState(question ? "Уточняю…" : "Готов", question ? ui.warning() : ui.muted());
+            if (fromVoice || plan.fromAi) speakReply(msg);
             return;
         }
-        dispatchVoiceCommand(cmd, fromVoice, text);
+        if (!confirmed) {
+            StringBuilder danger = new StringBuilder();
+            for (Jarvis.Step s : plan.steps) {
+                if (s.dangerous) {
+                    if (danger.length() > 0) danger.append(", ");
+                    danger.append(s.label);
+                }
+            }
+            if (danger.length() > 0) {
+                pendingPlan = plan;
+                final String q = "Подтвердите действие: " + danger + ". Скажите «подтверждаю» или «отмена».";
+                if (voiceResultView != null) {
+                    voiceResultView.setText(q);
+                    voiceResultView.setTextColor(ui.warning());
+                }
+                setJarvisState("Жду подтверждения…", ui.warning());
+                speakReply(q);
+                return;
+            }
+        }
+        StringBuilder desc = new StringBuilder();
+        for (Jarvis.Step s : plan.steps) {
+            if (desc.length() > 0) desc.append(" → ");
+            desc.append(s.label);
+        }
+        final String description = desc.toString();
+        if (voiceResultView != null) {
+            voiceResultView.setText("«" + sourceText + "» → " + description);
+            voiceResultView.setTextColor(ui.text());
+        }
+        setJarvisState("Выполняю…", ui.accent());
+        final long started = SystemClock.elapsedRealtime();
+        io.execute(() -> {
+            final List<String> details = new ArrayList<>();
+            String error = null;
+            Jarvis.Step failed = null;
+            for (Jarvis.Step step : plan.steps) {
+                if (destroyed) return;
+                if (step.isLocal()) {
+                    if (step.localKind.equals("chat") || step.localKind.equals("say")) {
+                        if (!step.localValue.isEmpty()) details.add(step.localValue);
+                        continue;
+                    }
+                    final Jarvis.Step localStep = step;
+                    final String soFar = TextUtils.join(". ", details);
+                    uiHandler.post(() -> {
+                        if (destroyed) return;
+                        if (!soFar.isEmpty()) {
+                            addLog(true, soFar);
+                            updateActionStatus(true, soFar);
+                        }
+                        VoiceCommands.Command c = new VoiceCommands.Command(localStep.localKind, localStep.localValue, localStep.label, false, 1);
+                        dispatchVoiceCommand(c, fromVoice, sourceText);
+                    });
+                    return;
+                }
+                try {
+                    JSONObject result = callPost(step.path, step.body);
+                    String detail = result == null ? step.label : result.optString("detail", step.label);
+                    if (result != null && !result.optBoolean("ok", true)) {
+                        throw new java.io.IOException(detail.isEmpty() ? "Не выполнено" : detail);
+                    }
+                    if (result != null && result.has("verified") && !result.optBoolean("verified", true)) {
+                        String note = result.optString("note", "");
+                        if (!detail.contains("не подтвердил") && !detail.contains("не удалось подтвердить") && !detail.contains("не подтверждено")) {
+                            detail = detail + " (не подтверждено" + (note.isEmpty() ? "" : ": " + note) + ")";
+                        }
+                    }
+                    updateJarvisContext(step, result);
+                    if (!detail.isEmpty()) details.add(detail);
+                } catch (Exception e) {
+                    error = ApiClient.friendlyError(e);
+                    failed = step;
+                    break;
+                }
+            }
+            final String combined = TextUtils.join(". ", details);
+            final String err = error;
+            final String failedLabel = failed == null ? "" : failed.label;
+            final long elapsed = SystemClock.elapsedRealtime() - started;
+            uiHandler.post(() -> {
+                if (destroyed) return;
+                if (err != null) {
+                    lastError = err;
+                    final String msg = "Не получилось: " + failedLabel + " — " + err + (combined.isEmpty() ? "" : ". До этого: " + combined);
+                    addLog(false, msg);
+                    updateActionStatus(false, msg);
+                    setJarvisState("Ошибка", ui.danger());
+                    if (voiceResultView != null) {
+                        voiceResultView.setText(msg);
+                        voiceResultView.setTextColor(ui.danger());
+                    }
+                    if (fromVoice) speakReply("Не получилось выполнить: " + failedLabel + ". " + err);
+                    return;
+                }
+                lastError = "";
+                final String line = combined.isEmpty() ? description : combined;
+                addLog(true, line);
+                updateActionStatus(true, line);
+                setJarvisState("Готов · " + elapsed + " мс", ui.success());
+                if (voiceResultView != null) {
+                    voiceResultView.setText("✓ " + line);
+                    voiceResultView.setTextColor(ui.success());
+                }
+                if (fromVoice) speakReply(line);
+            });
+        });
     }
 
     private void showAiNotConfigured(boolean fromVoice) {
@@ -2133,7 +2337,7 @@ public class MainActivity extends Activity {
             voiceResultView.setText(msg);
             voiceResultView.setTextColor(ui.warning());
         }
-        if (fromVoice) speakReply("Ии помощник не настроен. Открой настройки и добавь ключ.");
+        if (fromVoice) speakReply("ИИ-помощник не настроен. Открой настройки и добавь ключ.");
     }
 
     private void askAi(final String phrase, final boolean fromVoice) {
@@ -2185,14 +2389,19 @@ public class MainActivity extends Activity {
                 int end = content.lastIndexOf('}');
                 if (start < 0 || end <= start) throw new java.io.IOException("ИИ вернул непонятный ответ");
                 JSONObject obj = new JSONObject(content.substring(start, end + 1));
-                final VoiceCommands.Command cmd = normalizeAiCommand(obj);
-                uiHandler.post(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
+                final Jarvis.Plan aiPlan = Jarvis.planFromAi(obj);
+                if (aiPlan != null) {
+                    uiHandler.post(() -> { if (!destroyed) executeJarvisPlan(aiPlan, fromVoice, phrase, false); });
+                } else {
+                    final VoiceCommands.Command cmd = normalizeAiCommand(obj);
+                    uiHandler.post(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
+                }
             } catch (Exception e) {
                 if (fallbackToRules) {
-                    final VoiceCommands.Command ruleCmd = VoiceCommands.parse(phrase);
+                    final Jarvis.Plan rulePlan = jarvis.parse(phrase, jarvisCtx);
                     uiHandler.post(() -> {
                         if (destroyed) return;
-                        dispatchVoiceCommand(ruleCmd, fromVoice, phrase);
+                        executeJarvisPlan(rulePlan, fromVoice, phrase, false);
                     });
                     return;
                 }
@@ -2202,14 +2411,14 @@ public class MainActivity extends Activity {
                         voiceResultView.setText("ИИ-помощник недоступен: " + msg);
                         voiceResultView.setTextColor(ui.danger());
                     }
-                    if (fromVoice) speakReply("Не поняла команду, и искусственный интеллект не ответил");
+                    if (fromVoice) speakReply("Не понял команду, и искусственный интеллект не ответил");
                 });
             }
         });
     }
 
     /** Repairs sloppy AI output: maps alias kinds and values onto commands the app understands. */
-    private static VoiceCommands.Command normalizeAiCommand(JSONObject obj) {
+    static VoiceCommands.Command normalizeAiCommand(JSONObject obj) {
         String kind = obj.optString("kind", "unknown").trim().toLowerCase(Locale.ROOT);
         String value = obj.optString("value", "").trim();
         String query = obj.optString("query", "").trim();
@@ -2277,10 +2486,10 @@ public class MainActivity extends Activity {
                 || kind.equals("tab") || kind.equals("ai");
         if (!known) {
             if (value.isEmpty()) value = label;
-            if (value.isEmpty()) value = "Не поняла команду.";
+            if (value.isEmpty()) value = "Не понял команду.";
             kind = "chat";
         }
-        if (kind.equals("chat") && value.isEmpty()) value = "Не поняла команду.";
+        if (kind.equals("chat") && value.isEmpty()) value = "Не понял команду.";
         if (label.isEmpty()) label = kind.equals("chat") ? "Ответ" : "Команда";
         return new VoiceCommands.Command(kind, value, label, dangerous, repeat, query);
     }
@@ -2376,12 +2585,12 @@ public class MainActivity extends Activity {
                 }
                 break;
             default:
-                String hint = "Не поняла команду. Попробуйте: «включи Яндекс Музыку», «включи любую песню», «закрой Яндекс Музыку», «громче», «пауза», «заблокируй компьютер», «сверни все окна», «напиши привет».";
+                String hint = "Не понял команду. Попробуйте: «открой Telegram», «перенеси его на второй монитор», «включи любую песню», «сделай звук потише», «открой папку загрузки», «сделай скриншот», «заблокируй компьютер».";
                 if (voiceResultView != null) {
                     voiceResultView.setText("«" + sourceText + "» → " + hint);
                     voiceResultView.setTextColor(ui.warning());
                 }
-                if (fromVoice) speakReply("Не поняла команду");
+                if (fromVoice) speakReply("Не понял команду");
                 break;
         }
     }
@@ -2490,7 +2699,7 @@ public class MainActivity extends Activity {
         waveLp.setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(4));
         micCard.addView(waveView, waveLp);
 
-        voiceStateView = ui.text("Нажмите на микрофон и скажите команду", 14, ui.muted());
+        voiceStateView = ui.text("Ожидание команды — скажите «Джарвис»", 14, ui.muted());
         voiceStateView.setGravity(Gravity.CENTER);
         voiceStateView.setPadding(0, ui.dp(2), 0, 0);
         micCard.addView(voiceStateView);
@@ -2509,9 +2718,28 @@ public class MainActivity extends Activity {
         TextView listenBtn = ui.primary("Слушать / Стоп", R.drawable.ic_mic);
         listenBtn.setOnClickListener(v -> toggleVoice());
         micCard.addView(listenBtn);
-        TextView systemBtn = ui.secondary("Системный голосовой ввод", R.drawable.ic_mic);
+        LinearLayout voiceBtns = ui.row();
+        TextView cancelBtn = ui.secondary("Отменить", R.drawable.ic_stop);
+        cancelBtn.setOnClickListener(v -> {
+            pendingPlan = null;
+            jarvis.clearPending();
+            autoRestartVoice = false;
+            wakeListening = false;
+            stopVoice();
+            if (voiceResultView != null) {
+                voiceResultView.setText("Отменено, сэр.");
+                voiceResultView.setTextColor(ui.text());
+            }
+            if (voiceStateView != null) {
+                voiceStateView.setText("Ожидание команды — скажите «Джарвис»");
+                voiceStateView.setTextColor(ui.muted());
+            }
+        });
+        ui.addWeighted(voiceBtns, cancelBtn, 1f);
+        TextView systemBtn = ui.secondary("Системный ввод", R.drawable.ic_mic);
         systemBtn.setOnClickListener(v -> launchSystemVoiceDialog());
-        micCard.addView(systemBtn);
+        ui.addWeighted(voiceBtns, systemBtn, 1f);
+        micCard.addView(voiceBtns);
         contentBox.addView(micCard);
 
         contentBox.addView(ui.section("История команд"));
@@ -2522,6 +2750,24 @@ public class MainActivity extends Activity {
         renderVoiceHistory();
 
         LinearLayout opts = ui.card();
+        wakeWordSwitch = addSwitchRow(opts, "Активация словом «Джарвис»",
+                "На экране «Голос» микрофон слушает и ждёт «Джарвис»; после слова скажите команду",
+                prefs.getBoolean("wake_enabled", true), value -> {
+                    prefs.edit().putBoolean("wake_enabled", value).apply();
+                    if (value) {
+                        prefs.edit().putBoolean("voice_continuous", true).apply();
+                        if (voiceContinuousSwitch != null) voiceContinuousSwitch.setChecked(true);
+                        autoRestartVoice = true;
+                        if (!voiceListening && screen == SCREEN_CONTROL && currentTab == 7) startVoice();
+                    } else {
+                        autoRestartVoice = prefs.getBoolean("voice_continuous", false);
+                    }
+                });
+        View div0 = new View(this);
+        div0.setBackgroundColor(ui.border());
+        LinearLayout.LayoutParams d0lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
+        d0lp.setMargins(0, ui.dp(6), 0, ui.dp(6));
+        opts.addView(div0, d0lp);
         voiceContinuousSwitch = addSwitchRow(opts, "Непрерывное прослушивание",
                 "Микрофон снова включается после каждой команды", prefs.getBoolean("voice_continuous", false), value -> {
                     prefs.edit().putBoolean("voice_continuous", value).apply();
@@ -2558,7 +2804,7 @@ public class MainActivity extends Activity {
         contentBox.addView(ui.section("Примеры — нажмите, чтобы выполнить"));
         LinearLayout examplesBox = ui.column();
         LinearLayout line = null;
-        List<String> examples = VoiceCommands.examples();
+        List<String> examples = Jarvis.examples();
         for (int i = 0; i < examples.size(); i++) {
             if (i % 2 == 0) { line = ui.row(); examplesBox.addView(line); }
             final String example = examples.get(i);
@@ -2575,22 +2821,26 @@ public class MainActivity extends Activity {
         contentBox.addView(ui.section("Что можно сказать"));
         LinearLayout help = ui.card();
         help.addView(ui.text("• Обращение: скажите «Джарвис» — отвечу «Слушаю, сэр» и услышу команду; можно сразу «Джарвис, включи музыку»\n"
-                + "• Приложения: «включи Яндекс Музыку», «включи любую песню», «включи песню кино», «закрой Яндекс Музыку», «открой Telegram», «открой стим» (любая программа из меню «Пуск»), «открой сайт vk.com», «открой калькулятор», «открой блокнот», «открой браузер», «открой ютуб», «параметры Windows»\n"
-                + "• Поиск: «найди в ютубе музыка для тренировки», «загугли погода на завтра»\n"
-                + "• Помощник: «который час», «скажи доброе утро», «привет», «спасибо», «как тебя зовут»\n"
-                + "• Громкость: «громче», «тише на три», «без звука»\n"
-                + "• Медиа: «пауза», «следующий трек», «предыдущий трек», «стоп»\n"
-                + "• Питание: «заблокируй компьютер», «разблокируй», «спящий режим», «перезагрузи компьютер», «выключи компьютер», «отмени выключение»\n"
-                + "• Окна: «сверни все окна», «переключи окно», «закрой окно», «разверни окно», «сверни окно», «открой проводник», «диспетчер задач», «выведи окно на другой монитор», «верни окно на первый монитор», «сделай скриншот»\n"
-                + "• Ввод: «напиши привет мир», «нажми энтер», «нажми пробел», «стрелка вниз»\n"
-                + "• Мышь: «клик», «правый клик», «двойной клик», «прокрути вниз»\n"
-                + "• Буфер: «скопируй с пк», «отправь буфер на пк»\n"
-                + "• Прочее: «статус», «открой экран», «открой клавиатуру», «открой файлы»\n"
-                + "• Если в «Настройках» указан ИИ-помощник (адрес API, модель, ключ), то каждая фраза сначала уходит в нейросеть — она понимает свободную речь и сама выбирает команду или отвечает голосом. Если ИИ недоступен, срабатывает встроенный разбор команд.", 13, ui.muted()));
+                + "• Приложения: «открой Telegram», «открой стим», «открой браузер», «открой калькулятор», «открой блокнот», «включи Яндекс Музыку», «включи любую песню», «включи песню кино», «закрой Яндекс Музыку», «закрой Telegram», «открой сайт vk.com», «открой Telegram в новом окне»\n"
+                + "• Окна и мониторы: «перенеси его на второй монитор», «перенеси Telegram на левый монитор», «выведи окно на другой монитор», «перенеси его на правую половину экрана», «разверни окно», «сверни окно», «восстанови окно», «закрой окно», «переключись на Telegram», «сверни все окна», «представление задач»\n"
+                + "• Составные команды: «открой Telegram, перенеси его на второй монитор, включи музыку, сделай звук потише, открой браузер и найди погоду на завтра»\n"
+                + "• Громкость: «громкость на 30 процентов», «громче», «тише на 10», «без звука», «включи звук», «звук в телеграме на 50 процентов»\n"
+                + "• Медиа: «пауза», «продолжи», «следующий трек», «предыдущий трек», «останови музыку»\n"
+                + "• Папки и файлы: «открой папку загрузки», «найди файл отчёт», «создай папку Проекты в документах», «переименуй файл … в …» и «перемести файл … в загрузки» (с подтверждением)\n"
+                + "• Настройки Windows: «параметры Windows», «настройки экрана», «настройки звука», «открой настройки Bluetooth», «настройки Wi-Fi», «диспетчер задач», «проводник»\n"
+                + "• Питание: «заблокируй компьютер», «разблокируй», «спящий режим», «перезагрузи компьютер», «выключи компьютер», «отмени выключение» — опасные действия требуют «подтверждаю»\n"
+                + "• Прочее: «сделай скриншот», «который час», «статус», «напиши привет мир», «нажми энтер», «клик», «правый клик», «копируй», «вставь», «спроси …»\n"
+                + "• Если в «Настройках» указан ИИ-помощник (адрес API, модель, ключ), фраза сначала уходит в нейросеть — она понимает свободную речь и возвращает план шагов или ответ голосом. Если ИИ недоступен, срабатывает встроенный планировщик Джарвиса.\n"
+                + "• Если Джарвис не понял, какое окно имеется в виду, он спросит — ответьте названием приложения.", 13, ui.muted()));
         contentBox.addView(help);
 
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
         if (prefs.getBoolean("voice_speak", true)) initTts();
+        // Wake word mode: start listening as soon as the Voice screen is opened.
+        if (prefs.getBoolean("wake_enabled", true) && client != null && !voiceListening && !ttsSpeaking) {
+            autoRestartVoice = true;
+            uiHandler.postDelayed(() -> { if (screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) startVoice(); }, 500);
+        }
     }
 
     // -- Mouse tab ------------------------------------------------------

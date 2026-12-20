@@ -162,7 +162,7 @@ public class VoiceController implements RecognitionListener {
         switch (error) {
             case SpeechRecognizer.ERROR_NO_MATCH:
             case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                message = "Не расслышала команду. Повторите.";
+                message = "Не расслышал команду. Повторите.";
                 break;
             case SpeechRecognizer.ERROR_AUDIO:
                 message = "Ошибка записи звука";

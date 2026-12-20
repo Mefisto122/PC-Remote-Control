@@ -77,6 +77,9 @@ jobs:
             --hidden-import pyscreeze --hidden-import pytweening --hidden-import mouseinfo ^
             --hidden-import pygetwindow --hidden-import pymsgbox --hidden-import pyrect ^
             --hidden-import pyperclip --hidden-import psutil ^
+            --hidden-import comtypes --hidden-import comtypes.stream ^
+            --hidden-import pycaw --hidden-import pycaw.pycaw --hidden-import pycaw.api.audiometer ^
+            --collect-submodules comtypes ^
             server.py
           pyinstaller --noconfirm --clean --onefile --console --name PCRemoteRelay --icon app.ico --paths ..\relay ..\relay\relay_server.py
 
