@@ -46,8 +46,17 @@ public class AuroraDrawable extends Drawable {
     private final float[] starSpeed = new float[STARS];
     private int lastHeight = -1;
     private float phase = 0f;
+    private float parX = 0f, parY = 0f;
     private ValueAnimator animator;
     private boolean running = false;
+
+    /** Parallax offset in -1..1 (from the accelerometer): layers shift slightly with the phone tilt. */
+    public void setParallax(float x, float y) {
+        if (x == parX && y == parY) return;
+        parX = x;
+        parY = y;
+        invalidateSelf();
+    }
 
     public AuroraDrawable(int topColor, int bottomColor, int[] blobColors, float density) {
         this.topColor = topColor;
@@ -94,8 +103,8 @@ public class AuroraDrawable extends Drawable {
         // --- holographic grid, drifting slowly diagonally ---
         float spacing = 58f * density;
         float cycle = phase / 6.2832f;
-        float offX = (cycle * spacing * 2f) % spacing;
-        float offY = (cycle * spacing * 1f) % spacing;
+        float offX = (cycle * spacing * 2f) % spacing + parX * spacing * 0.35f;
+        float offY = (cycle * spacing * 1f) % spacing + parY * spacing * 0.35f;
         canvas.save();
         canvas.clipRect(b);
         canvas.translate(b.left, b.top);
@@ -110,8 +119,8 @@ public class AuroraDrawable extends Drawable {
         // --- aurora glows ---
         for (int i = 0; i < blobPaints.length; i++) {
             float t = phase + i * 2.1f;
-            float cx = b.left + w * (0.5f + 0.42f * (float) Math.sin(t * speedsX[i]));
-            float cy = b.top + h * (0.35f + 0.30f * (float) Math.cos(t * speedsY[i] + i));
+            float cx = b.left + w * (0.5f + 0.42f * (float) Math.sin(t * speedsX[i])) + parX * w * 0.045f;
+            float cy = b.top + h * (0.35f + 0.30f * (float) Math.cos(t * speedsY[i] + i)) + parY * h * 0.035f;
             canvas.save();
             canvas.translate(cx, cy);
             canvas.drawCircle(0f, 0f, blobRadius, blobPaints[i]);
@@ -124,7 +133,7 @@ public class AuroraDrawable extends Drawable {
         for (int i = 0; i < STARS; i++) {
             float y = (starY[i] - cycle * starSpeed[i] * 4f) % 1f;
             if (y < 0f) y += 1f;
-            float x = starX[i] + 0.012f * (float) Math.sin(phase * 0.7f + starPhase[i]);
+            float x = starX[i] + 0.012f * (float) Math.sin(phase * 0.7f + starPhase[i]) + parX * 0.012f;
             float tw = 0.30f + 0.70f * (0.5f + 0.5f * (float) Math.sin(phase * 2.2f + starPhase[i]));
             int alpha = (int) (baseAlpha * tw);
             starPaint.setColor(Color.argb(alpha, Color.red(starColor), Color.green(starColor), Color.blue(starColor)));

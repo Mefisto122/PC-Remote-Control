@@ -168,7 +168,7 @@ public class Ui {
     }
 
     /** Animated ambient background: canvas gradient plus slowly drifting aurora glows. */
-    public Drawable auroraBg() {
+    public AuroraDrawable auroraBg() {
         if (dark) {
             return new AuroraDrawable(bgTop(), bg(), new int[]{
                     Color.argb(70, 45, 226, 208), Color.argb(80, 139, 108, 255), Color.argb(40, 86, 164, 255)}, d);

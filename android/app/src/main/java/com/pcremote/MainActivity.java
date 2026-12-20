@@ -15,6 +15,10 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -255,6 +259,42 @@ public class MainActivity extends Activity {
     private int dashCpuShown = -1, dashRamShown = -1, dashDiskShown = -1;
     private RingGaugeView dashCpuGauge, dashRamGauge, dashDiskGauge;
     private int lastRenderedTab = -1;
+    private AuroraDrawable aurora;
+    private HoloCubeView heroCube;
+    private View parallaxView;
+    private float parX = 0f, parY = 0f;
+    private SensorManager sensorManager;
+    private Sensor accelSensor;
+    private LinearLayout appUpdateBanner;
+    private TextView appUpdateBannerText;
+    private boolean parallaxEnabled = true;
+
+    private final SensorEventListener tiltListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            try {
+                if (e == null || e.values == null || e.values.length < 3) return;
+                float x = Math.max(-1f, Math.min(1f, -e.values[0] / 9.81f));
+                float y = Math.max(-1f, Math.min(1f, e.values[1] / 9.81f));
+                parX += (x - parX) * 0.12f;
+                parY += (y - parY) * 0.12f;
+                applyParallax();
+            } catch (Throwable ignored) { }
+        }
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+    };
+
+    /** Shifts the background layers, the home hero and the 3D cube slightly with the phone tilt. */
+    private void applyParallax() {
+        if (!parallaxEnabled) return;
+        try {
+            if (aurora != null) aurora.setParallax(parX, parY);
+            if (parallaxView != null) {
+                parallaxView.setTranslationX(parX * ui.dp(7));
+                parallaxView.setTranslationY(parY * ui.dp(5));
+            }
+            if (heroCube != null) heroCube.setTilt(parX, parY);
+        } catch (Throwable ignored) { }
+    }
     private int dashGen = 0;
     private JSONObject dashboardData;
     private final Runnable voiceRestart = new Runnable() {
@@ -301,7 +341,8 @@ public class MainActivity extends Activity {
         try {
             screen = SCREEN_LOADING;
             FrameLayout root = new FrameLayout(this);
-            root.setBackground(ui.auroraBg());
+            aurora = ui.auroraBg();
+            root.setBackground(aurora);
             LinearLayout box = ui.column();
             box.setGravity(Gravity.CENTER_HORIZONTAL);
             HoloOrbView orb = new HoloOrbView(this, ui.accent(), ui.accent2(), ui.teal());
@@ -364,6 +405,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         flushTyped();
         stopScreenStream();
+        try { if (sensorManager != null) sensorManager.unregisterListener(tiltListener); } catch (Throwable ignored) { }
         // Remember an active voice session so it resumes after the user returns to the app.
         resumeVoiceOnReturn = screen == SCREEN_CONTROL && currentTab == 7 && !destroyed
                 && (voiceListening || autoRestartVoice || wakeListening);
@@ -374,6 +416,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        try {
+            if (accelSensor == null && sensorManager == null) {
+                sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+                accelSensor = sensorManager == null ? null : sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            }
+            if (sensorManager != null && accelSensor != null) {
+                sensorManager.registerListener(tiltListener, accelSensor, SensorManager.SENSOR_DELAY_UI);
+            }
+        } catch (Throwable ignored) { }
         if (jarvisCore != null) jarvisCore.setRunning(true);
         if (screen == SCREEN_CONTROL && currentTab == 6 && screenView != null && client != null) startScreenStream();
         if (resumeVoiceOnReturn && screen == SCREEN_CONTROL && currentTab == 7 && client != null && !destroyed) {
@@ -502,7 +553,8 @@ public class MainActivity extends Activity {
     private LinearLayout screenRoot() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(ui.auroraBg());
+        aurora = ui.auroraBg();
+        root.setBackground(aurora);
         root.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(10));
         return root;
     }
@@ -891,7 +943,7 @@ public class MainActivity extends Activity {
         TextView checkUpd = ui.secondary("Проверить обновление сервера", R.drawable.ic_refresh);
         checkUpd.setOnClickListener(v -> checkServerUpdate(updStatus));
         updCard.addView(checkUpd);
-        final TextView appUpdStatus = ui.text("Приложение тоже обновляется само: при подключении к ПК раз в 12 часов оно проверяет новую версию, скачивает её через ПК и открывает окно установки (нужно один раз разрешить установку и нажать «Установить»).", 12.5f, ui.muted());
+        final TextView appUpdStatus = ui.text("Приложение обновляется само: при подключении к ПК раз в 12 часов оно проверяет новую версию. Если она есть — вверху экрана появляется плашка «Доступно обновление»: нажмите на неё (или кнопку ниже), APK скачается через ПК и откроется системное окно «Установить» — останется нажать «Установить».", 12.5f, ui.muted());
         appUpdStatus.setPadding(0, ui.dp(10), 0, ui.dp(4));
         updCard.addView(appUpdStatus);
         TextView checkAppUpd = ui.secondary("Проверить обновление приложения", R.drawable.ic_refresh);
@@ -971,9 +1023,22 @@ public class MainActivity extends Activity {
             if (destroyed || client == null || profile == null) return;
             long last = prefs.getLong("app_update_last_check", 0);
             if (System.currentTimeMillis() - last < 12L * 3600L * 1000L) return;
-            prefs.edit().putLong("app_update_last_check", System.currentTimeMillis()).apply();
             checkAppUpdate(true, null);
         } catch (Throwable ignored) { }
+    }
+
+    /** Shows the persistent update banner above the tabs. */
+    private void showAppUpdateBanner(final String text, final boolean danger) {
+        postUi(() -> {
+            try {
+                if (appUpdateBanner == null || appUpdateBannerText == null) return;
+                appUpdateBannerText.setText(text);
+                appUpdateBannerText.setTextColor(danger ? ui.danger() : ui.accent());
+                appUpdateBanner.setBackground(ui.rounded(danger ? ui.dangerSoft() : ui.accentSoft(), 18, danger ? ui.danger() : ui.accent(), 1));
+                appUpdateBanner.setVisibility(View.VISIBLE);
+                ui.pulse(appUpdateBanner);
+            } catch (Throwable ignored) { }
+        });
     }
 
     /**
@@ -992,7 +1057,9 @@ public class MainActivity extends Activity {
                 JSONObject r = callGet("/api/app/update?version=" + Uri.encode(current));
                 final String latest = r.optString("latest", "");
                 final boolean available = r.optBoolean("available", false);
+                prefs.edit().putLong("app_update_last_check", System.currentTimeMillis()).apply();
                 if (!available) {
+                    postUi(() -> { if (appUpdateBanner != null) appUpdateBanner.setVisibility(View.GONE); });
                     if (!silent) {
                         postUi(() -> {
                             if (statusView != null) statusView.setText("Установлена последняя версия приложения: " + current
@@ -1001,6 +1068,7 @@ public class MainActivity extends Activity {
                     }
                     return;
                 }
+                showAppUpdateBanner("Доступно обновление " + latest + " — нажмите, чтобы установить", false);
                 if (statusView != null) postUi(() -> statusView.setText("Скачиваю обновление " + latest + "…"));
                 byte[] apk = client.getBytes("/api/app/apk");
                 if (apk == null || apk.length < 10000) throw new java.io.IOException("Сервер вернул пустой APK");
@@ -1016,7 +1084,9 @@ public class MainActivity extends Activity {
             } catch (Throwable e) {
                 final String msg = ApiClient.friendlyError(e);
                 reportClientLog("APP_UPDATE " + msg);
-                if (!silent && statusView != null) postUi(() -> statusView.setText("Не удалось проверить обновление приложения: " + msg));
+                showAppUpdateBanner("Обновление не удалось: " + msg + ". Нажмите, чтобы повторить", true);
+                if (statusView != null) postUi(() -> statusView.setText("Не удалось обновить приложение: " + msg));
+                if (silent) postUi(() -> Toast.makeText(this, "Не удалось обновить приложение: " + msg, Toast.LENGTH_LONG).show());
             }
         });
     }
@@ -1025,6 +1095,7 @@ public class MainActivity extends Activity {
     private void installApk(final byte[] apk, final String version, final TextView statusView) {
         try {
             if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                showAppUpdateBanner("Разрешите установку обновлений — нажмите сюда", false);
                 postUi(() -> {
                     if (statusView != null) statusView.setText("Нужно разрешение: включите «Разрешить установку из этого источника» и повторите проверку.");
                     new AlertDialog.Builder(this)
@@ -1055,6 +1126,7 @@ public class MainActivity extends Activity {
             PendingIntent pending = PendingIntent.getBroadcast(this, sessionId, result, flags);
             session.commit(pending.getIntentSender());
             session.close();
+            showAppUpdateBanner("Обновление " + version + " скачано — подтвердите установку", false);
             postUi(() -> {
                 if (statusView != null) statusView.setText("Обновление " + version + " скачано — подтвердите установку в окне системы.");
                 Toast.makeText(this, "Обновление " + version + " скачано — подтвердите установку", Toast.LENGTH_LONG).show();
@@ -1062,6 +1134,7 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             final String msg = ApiClient.friendlyError(t);
             reportClientLog("APP_INSTALL " + msg);
+            showAppUpdateBanner("Не удалось установить: " + msg + ". Нажмите, чтобы повторить", true);
             postUi(() -> { if (statusView != null) statusView.setText("Не удалось установить обновление: " + msg); });
         }
     }
@@ -1632,6 +1705,23 @@ public class MainActivity extends Activity {
         bannerBox = ui.column();
         root.addView(bannerBox);
 
+        appUpdateBanner = ui.row();
+        appUpdateBanner.setVisibility(View.GONE);
+        appUpdateBanner.setBackground(ui.rounded(ui.accentSoft(), 18, ui.accent(), 1));
+        appUpdateBanner.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        LinearLayout.LayoutParams ubLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ubLp.setMargins(0, ui.dp(8), 0, 0);
+        appUpdateBanner.setLayoutParams(ubLp);
+        appUpdateBannerText = ui.bold("Доступно обновление приложения", 13, ui.accent());
+        appUpdateBanner.addView(appUpdateBannerText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView ubIcon = new ImageView(this);
+        ubIcon.setImageResource(R.drawable.ic_download);
+        ubIcon.setImageTintList(ColorStateList.valueOf(ui.accent()));
+        appUpdateBanner.addView(ubIcon, new LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)));
+        appUpdateBanner.setOnClickListener(v -> checkAppUpdate(false, null));
+        ui.pressable(appUpdateBanner);
+        root.addView(appUpdateBanner);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -1838,6 +1928,8 @@ public class MainActivity extends Activity {
         dashCpuGauge = null;
         dashRamGauge = null;
         dashDiskGauge = null;
+        parallaxView = null;
+        heroCube = null;
         mediaTrackView = null;
         mediaVolumeLabel = null;
         netInfoView = null;
@@ -1907,14 +1999,10 @@ public class MainActivity extends Activity {
         // ---------- 1. Connected computer hero ----------
         LinearLayout hero = ui.heroCard();
         LinearLayout top = ui.row();
-        LinearLayout monitorBox = new LinearLayout(this);
-        monitorBox.setGravity(Gravity.CENTER);
-        monitorBox.setBackground(ui.rounded(ui.accentSoft(), 20));
-        ImageView monitor = new ImageView(this);
-        monitor.setImageResource(R.drawable.ic_monitor);
-        monitor.setImageTintList(ColorStateList.valueOf(ui.accent()));
-        monitorBox.addView(monitor, new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
-        top.addView(monitorBox, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(58)));
+        heroCube = new HoloCubeView(this, ui.accent(), ui.accent2(), ui.teal());
+        heroCube.setRunning(true);
+        heroCube.setContentDescription("Компьютер");
+        top.addView(heroCube, new LinearLayout.LayoutParams(ui.dp(66), ui.dp(66)));
         LinearLayout texts = ui.column();
         texts.setPadding(ui.dp(14), 0, 0, 0);
         pcCardName = ui.display(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name, 24, ui.text());
@@ -1946,6 +2034,8 @@ public class MainActivity extends Activity {
         hero.addView(chips);
         contentBox.addView(hero);
         updateHero();
+        parallaxView = hero;
+        applyParallax();
 
         // ---------- 2. JARVIS quick button ----------
         GlowCard jarvisBtn = new GlowCard(this, 28f, ui.whiteGlow());
