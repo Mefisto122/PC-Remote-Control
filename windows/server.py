@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "6.3.0"
+VERSION = "6.4.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -631,29 +631,100 @@ def _github_request(url: str, accept: str, timeout: int = 20):
     return urllib.request.Request(url, headers=headers)
 
 
-def check_for_update() -> dict:
-    """Asks GitHub for the latest release and compares it with the running version."""
-    result = {"current": VERSION, "latest": "", "available": False, "url": "", "asset_url": "",
-              "asset_name": UPDATE_ASSET, "digest": "", "auto_update": AUTO_UPDATE, "can_apply": False}
+def _latest_release() -> dict:
     req = _github_request(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest", "application/vnd.github+json")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
-            release = json.loads(resp.read(1024 * 1024).decode("utf-8", "replace"))
+            return json.loads(resp.read(1024 * 1024).decode("utf-8", "replace"))
     except urllib.error.HTTPError as err:
         if err.code == 404 and not _github_token():
             raise RuntimeError("репозиторий обновлений недоступен (нужен токен GitHub)")
         raise RuntimeError(f"GitHub ответил HTTP {err.code}")
+
+
+def _release_asset(release: dict, name: str) -> dict | None:
+    for asset in release.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("name") == name:
+            return asset
+    return None
+
+
+APP_ASSET = "PCRemoteControl.apk"
+
+
+def check_for_update() -> dict:
+    """Asks GitHub for the latest release and compares it with the running version."""
+    result = {"current": VERSION, "latest": "", "available": False, "url": "", "asset_url": "",
+              "asset_name": UPDATE_ASSET, "digest": "", "auto_update": AUTO_UPDATE, "can_apply": False}
+    release = _latest_release()
     tag = str(release.get("tag_name", "")).strip().lstrip("vV")
     result["latest"] = tag
     result["url"] = str(release.get("html_url", ""))
-    for asset in release.get("assets") or []:
-        if isinstance(asset, dict) and asset.get("name") == UPDATE_ASSET:
-            result["asset_url"] = str(asset.get("url", ""))
-            result["digest"] = str(asset.get("digest", "") or "")
-            break
+    asset = _release_asset(release, UPDATE_ASSET)
+    if asset:
+        result["asset_url"] = str(asset.get("url", ""))
+        result["digest"] = str(asset.get("digest", "") or "")
     result["available"] = bool(tag) and _version_tuple(tag) > _version_tuple(VERSION)
     result["can_apply"] = bool(result["available"] and result["asset_url"] and getattr(sys, "frozen", False) and os.name == "nt")
     return result
+
+
+def check_app_update(current_version: str = "") -> dict:
+    """Latest Android APK from the GitHub release (the phone asks through the PC)."""
+    release = _latest_release()
+    tag = str(release.get("tag_name", "")).strip().lstrip("vV")
+    asset = _release_asset(release, APP_ASSET)
+    result = {"current": current_version, "latest": tag, "available": False, "size": 0, "digest": "",
+              "url": str(release.get("html_url", ""))}
+    if asset:
+        result["size"] = int(asset.get("size", 0) or 0)
+        result["digest"] = str(asset.get("digest", "") or "")
+    if current_version and asset:
+        result["available"] = bool(tag) and _version_tuple(tag) > _version_tuple(current_version)
+    return result
+
+
+def get_app_apk() -> Path:
+    """Downloads (once) the latest release APK to the config folder and returns its path."""
+    release = _latest_release()
+    asset = _release_asset(release, APP_ASSET)
+    if not asset or not asset.get("url"):
+        raise RuntimeError("в последнем релизе нет APK")
+    tag = re.sub(r"[^0-9A-Za-z._-]", "", str(release.get("tag_name", "")).strip().lstrip("vV")) or "latest"
+    cache_dir = CONFIG_DIR / "app-update"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / f"PCRemoteControl-{tag}.apk"
+    expected = str(asset.get("digest", "") or "").lower()
+    expected_size = int(asset.get("size", 0) or 0)
+    if target.exists():
+        if not expected.startswith("sha256:") and (not expected_size or target.stat().st_size == expected_size):
+            return target
+        if expected.startswith("sha256:") and "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest() == expected:
+            return target
+    req = _github_request(str(asset["url"]), "application/octet-stream", timeout=120)
+    digest = hashlib.sha256()
+    tmp = target.with_suffix(".apk.tmp")
+    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            digest.update(chunk)
+    if expected.startswith("sha256:") and expected != "sha256:" + digest.hexdigest():
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise RuntimeError("контрольная сумма APK не совпала")
+    os.replace(tmp, target)
+    for old in cache_dir.glob("PCRemoteControl-*.apk"):
+        if old != target:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    return target
 
 
 def _download_update(info: dict) -> Path:
@@ -2247,6 +2318,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, check_for_update())
                 except Exception as exc:
                     return self.fail(502, "Не удалось проверить обновления: " + str(exc)[:200])
+            if parsed.path == "/api/app/update":
+                current = parse_qs(parsed.query).get("version", [""])[0]
+                try:
+                    return self.send_json(200, check_app_update(current))
+                except Exception as exc:
+                    return self.fail(502, "Не удалось проверить обновления приложения: " + str(exc)[:200])
+            if parsed.path == "/api/app/apk":
+                try:
+                    apk_path = get_app_apk()
+                    data = apk_path.read_bytes()
+                except Exception as exc:
+                    return self.fail(502, "Не удалось скачать обновление приложения: " + str(exc)[:200])
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.android.package-archive")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                    self.close_connection = True
+                return
             if parsed.path == "/api/media":
                 return self.send_json(200, {"ok": True, "media": media_payload()})
             if parsed.path == "/api/power":

@@ -829,7 +829,7 @@ public class MainActivity extends Activity {
         aiCard.addView(saveAi);
         body.addView(aiCard);
 
-        body.addView(ui.section("Обновление сервера"));
+        body.addView(ui.section("Обновления"));
         LinearLayout updCard = ui.card();
         final TextView updStatus = ui.text("Сервер на ПК сам проверяет обновления на GitHub и устанавливает их автоматически. Версия сервера: "
                 + (serverVersion.isEmpty() ? "—" : serverVersion) + ".", 12.5f, ui.muted());
@@ -837,6 +837,12 @@ public class MainActivity extends Activity {
         TextView checkUpd = ui.secondary("Проверить обновление сервера", R.drawable.ic_refresh);
         checkUpd.setOnClickListener(v -> checkServerUpdate(updStatus));
         updCard.addView(checkUpd);
+        final TextView appUpdStatus = ui.text("Приложение тоже обновляется само: при подключении к ПК раз в 12 часов оно проверяет новую версию, скачивает её через ПК и открывает окно установки (нужно один раз разрешить установку и нажать «Установить»).", 12.5f, ui.muted());
+        appUpdStatus.setPadding(0, ui.dp(10), 0, ui.dp(4));
+        updCard.addView(appUpdStatus);
+        TextView checkAppUpd = ui.secondary("Проверить обновление приложения", R.drawable.ic_refresh);
+        checkAppUpd.setOnClickListener(v -> checkAppUpdate(false, appUpdStatus));
+        updCard.addView(checkAppUpd);
         body.addView(updCard);
 
         body.addView(ui.section("Подсказка"));
@@ -901,6 +907,109 @@ public class MainActivity extends Activity {
                 postUi(() -> statusView.setText("Не удалось запустить обновление: " + msg));
             }
         });
+    }
+
+    private static final String APP_UPDATE_ACTION = "com.pcremote.INSTALL_RESULT";
+
+    /** Silent check (at most once per 12 hours) for a newer APK on the PC server. */
+    private void maybeAutoCheckAppUpdate() {
+        try {
+            if (destroyed || client == null || profile == null) return;
+            long last = prefs.getLong("app_update_last_check", 0);
+            if (System.currentTimeMillis() - last < 12L * 3600L * 1000L) return;
+            prefs.edit().putLong("app_update_last_check", System.currentTimeMillis()).apply();
+            checkAppUpdate(true, null);
+        } catch (Throwable ignored) { }
+    }
+
+    /**
+     * Asks the PC server for the latest APK (server checks GitHub Releases and proxies the
+     * download), verifies its SHA-256 and opens the system install dialog.
+     */
+    private void checkAppUpdate(final boolean silent, final TextView statusView) {
+        if (client == null) {
+            if (!silent && statusView != null) statusView.setText("Нет подключения к ПК — проверьте обновление после подключения.");
+            return;
+        }
+        final String current = appVersion();
+        if (!silent && statusView != null) statusView.setText("Проверяю обновления приложения…");
+        io.execute(() -> {
+            try {
+                JSONObject r = callGet("/api/app/update?version=" + Uri.encode(current));
+                final String latest = r.optString("latest", "");
+                final boolean available = r.optBoolean("available", false);
+                if (!available) {
+                    if (!silent) {
+                        postUi(() -> {
+                            if (statusView != null) statusView.setText("Установлена последняя версия приложения: " + current
+                                    + (latest.isEmpty() ? "" : " (на GitHub: " + latest + ")") + ".");
+                        });
+                    }
+                    return;
+                }
+                if (statusView != null) postUi(() -> statusView.setText("Скачиваю обновление " + latest + "…"));
+                byte[] apk = client.getBytes("/api/app/apk");
+                if (apk == null || apk.length < 10000) throw new java.io.IOException("Сервер вернул пустой APK");
+                String digest = r.optString("digest", "");
+                if (digest.startsWith("sha256:")) {
+                    java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                    byte[] hash = md.digest(apk);
+                    StringBuilder hex = new StringBuilder();
+                    for (byte b : hash) hex.append(String.format(Locale.ROOT, "%02x", b));
+                    if (!hex.toString().equalsIgnoreCase(digest.substring(7))) throw new java.io.IOException("Контрольная сумма APK не совпала");
+                }
+                installApk(apk, latest, statusView);
+            } catch (Throwable e) {
+                final String msg = ApiClient.friendlyError(e);
+                reportClientLog("APP_UPDATE " + msg);
+                if (!silent && statusView != null) postUi(() -> statusView.setText("Не удалось проверить обновление приложения: " + msg));
+            }
+        });
+    }
+
+    /** Installs the downloaded APK through PackageInstaller (system asks to confirm). */
+    private void installApk(final byte[] apk, final String version, final TextView statusView) {
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                postUi(() -> {
+                    if (statusView != null) statusView.setText("Нужно разрешение: включите «Разрешить установку из этого источника» и повторите проверку.");
+                    new AlertDialog.Builder(this)
+                            .setTitle("Разрешение на обновление")
+                            .setMessage("Чтобы приложение могло обновлять себя, разрешите ему установку приложений (Настройки → Разрешить установку из этого источника). После этого нажмите «Проверить обновление приложения» ещё раз.")
+                            .setPositiveButton("Открыть настройки", (d, w) -> {
+                                try {
+                                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                                } catch (Throwable ignored) { }
+                            })
+                            .setNegativeButton("Позже", null)
+                            .show();
+                });
+                return;
+            }
+            android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.SessionParams params = new android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(getPackageName());
+            final int sessionId = installer.createSession(params);
+            android.content.pm.PackageInstaller.Session session = installer.openSession(sessionId);
+            try (OutputStream out = session.openWrite("base.apk", 0, apk.length)) {
+                out.write(apk);
+                session.fsync(out);
+            }
+            Intent result = new Intent(APP_UPDATE_ACTION).setPackage(getPackageName());
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            PendingIntent pending = PendingIntent.getBroadcast(this, sessionId, result, flags);
+            session.commit(pending.getIntentSender());
+            session.close();
+            postUi(() -> {
+                if (statusView != null) statusView.setText("Обновление " + version + " скачано — подтвердите установку в окне системы.");
+                Toast.makeText(this, "Обновление " + version + " скачано — подтвердите установку", Toast.LENGTH_LONG).show();
+            });
+        } catch (Throwable t) {
+            final String msg = ApiClient.friendlyError(t);
+            reportClientLog("APP_INSTALL " + msg);
+            postUi(() -> { if (statusView != null) statusView.setText("Не удалось установить обновление: " + msg); });
+        }
     }
 
     private String appVersion() {
@@ -1421,6 +1530,7 @@ public class MainActivity extends Activity {
         screen = SCREEN_CONTROL;
         if (profile == null || client == null) { showDevices(); return; }
         uploadPendingCrash();
+        postUiDelayed(this::maybeAutoCheckAppUpdate, 4000);
 
         LinearLayout root = screenRoot();
         tabsAnimated = false;
