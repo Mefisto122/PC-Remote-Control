@@ -13,20 +13,37 @@ import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.view.animation.LinearInterpolator;
 
+import java.util.Random;
+
 /**
- * Ambient animated screen background: a vertical canvas gradient with a few soft
- * aurora glows (mint, violet, blue) slowly drifting along Lissajous paths.
- * Shaders are created once; each frame only translates and draws three circles.
+ * Ambient animated screen background:
+ *  - a vertical canvas gradient;
+ *  - a faint holographic grid slowly drifting diagonally;
+ *  - three soft aurora glows (mint, violet, blue) moving along Lissajous paths;
+ *  - twinkling particles (star field) slowly floating upward.
+ * Shaders are created once; each frame only translates/draws pre-built geometry.
  * Paused automatically when the view is detached or system animations are off.
  */
 public class AuroraDrawable extends Drawable {
+    private static final int STARS = 46;
+
     private final int topColor;
     private final int bottomColor;
+    private final int gridColor;
+    private final int starColor;
+    private final float density;
     private final Paint basePaint = new Paint();
+    private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint starPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint[] blobPaints;
     private final float blobRadius;
     private final float[] speedsX;
     private final float[] speedsY;
+    private final float[] starX = new float[STARS];
+    private final float[] starY = new float[STARS];
+    private final float[] starR = new float[STARS];
+    private final float[] starPhase = new float[STARS];
+    private final float[] starSpeed = new float[STARS];
     private int lastHeight = -1;
     private float phase = 0f;
     private ValueAnimator animator;
@@ -35,6 +52,10 @@ public class AuroraDrawable extends Drawable {
     public AuroraDrawable(int topColor, int bottomColor, int[] blobColors, float density) {
         this.topColor = topColor;
         this.bottomColor = bottomColor;
+        this.density = density;
+        boolean dark = Color.red(topColor) + Color.green(topColor) + Color.blue(topColor) < 200;
+        this.gridColor = dark ? Color.argb(14, 120, 160, 255) : Color.argb(18, 60, 90, 160);
+        this.starColor = dark ? Color.argb(255, 210, 235, 255) : Color.argb(255, 60, 90, 140);
         this.blobRadius = 360f * density;
         this.blobPaints = new Paint[blobColors.length];
         this.speedsX = new float[blobColors.length];
@@ -45,6 +66,17 @@ public class AuroraDrawable extends Drawable {
             blobPaints[i] = p;
             speedsX[i] = 0.90f + i * 0.13f;
             speedsY[i] = 0.70f + i * 0.11f;
+        }
+        gridPaint.setStrokeWidth(Math.max(1f, 0.8f * density));
+        gridPaint.setStyle(Paint.Style.STROKE);
+        gridPaint.setColor(gridColor);
+        Random rnd = new Random(20261221L);
+        for (int i = 0; i < STARS; i++) {
+            starX[i] = rnd.nextFloat();
+            starY[i] = rnd.nextFloat();
+            starR[i] = (0.7f + rnd.nextFloat() * 1.5f) * density;
+            starPhase[i] = rnd.nextFloat() * 6.2832f;
+            starSpeed[i] = 0.006f + rnd.nextFloat() * 0.014f;
         }
     }
 
@@ -58,14 +90,45 @@ public class AuroraDrawable extends Drawable {
             basePaint.setShader(new LinearGradient(0f, b.top, 0f, b.bottom, topColor, bottomColor, Shader.TileMode.CLAMP));
         }
         canvas.drawRect(b, basePaint);
+
+        // --- holographic grid, drifting slowly diagonally ---
+        float spacing = 58f * density;
+        float cycle = phase / 6.2832f;
+        float offX = (cycle * spacing * 2f) % spacing;
+        float offY = (cycle * spacing * 1f) % spacing;
+        canvas.save();
+        canvas.clipRect(b);
+        canvas.translate(b.left, b.top);
+        for (float x = -spacing + offX; x < w + spacing; x += spacing) {
+            canvas.drawLine(x, 0f, x, h, gridPaint);
+        }
+        for (float y = -spacing + offY; y < h + spacing; y += spacing) {
+            canvas.drawLine(0f, y, w, y, gridPaint);
+        }
+        canvas.restore();
+
+        // --- aurora glows ---
         for (int i = 0; i < blobPaints.length; i++) {
             float t = phase + i * 2.1f;
-            float cx = w * (0.5f + 0.42f * (float) Math.sin(t * speedsX[i]));
-            float cy = h * (0.35f + 0.30f * (float) Math.cos(t * speedsY[i] + i));
+            float cx = b.left + w * (0.5f + 0.42f * (float) Math.sin(t * speedsX[i]));
+            float cy = b.top + h * (0.35f + 0.30f * (float) Math.cos(t * speedsY[i] + i));
             canvas.save();
             canvas.translate(cx, cy);
             canvas.drawCircle(0f, 0f, blobRadius, blobPaints[i]);
             canvas.restore();
+        }
+
+        // --- twinkling particles ---
+        boolean dark = Color.red(topColor) + Color.green(topColor) + Color.blue(topColor) < 200;
+        int baseAlpha = dark ? 150 : 70;
+        for (int i = 0; i < STARS; i++) {
+            float y = (starY[i] - cycle * starSpeed[i] * 4f) % 1f;
+            if (y < 0f) y += 1f;
+            float x = starX[i] + 0.012f * (float) Math.sin(phase * 0.7f + starPhase[i]);
+            float tw = 0.30f + 0.70f * (0.5f + 0.5f * (float) Math.sin(phase * 2.2f + starPhase[i]));
+            int alpha = (int) (baseAlpha * tw);
+            starPaint.setColor(Color.argb(alpha, Color.red(starColor), Color.green(starColor), Color.blue(starColor)));
+            canvas.drawCircle(b.left + x * w, b.top + y * h, starR[i], starPaint);
         }
     }
 

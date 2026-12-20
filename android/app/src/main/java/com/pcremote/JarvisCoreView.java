@@ -4,8 +4,11 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.view.View;
 
 /**
@@ -54,6 +57,9 @@ public class JarvisCoreView extends View {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Matrix shaderMatrix = new Matrix();
+    private final RadialGradient[] glowGrad = new RadialGradient[COLORS.length];
     private final RectF arcRect = new RectF();
     private final float density;
     private int state = STATE_IDLE;
@@ -71,6 +77,14 @@ public class JarvisCoreView extends View {
         density = context.getResources().getDisplayMetrics().density;
         glowPaint.setStyle(Paint.Style.FILL);
         paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int i = 0; i < COLORS.length; i++) {
+            int c = COLORS[i];
+            glowGrad[i] = new RadialGradient(0f, 0f, 100f, new int[]{
+                    Color.argb(170, Color.red(c), Color.green(c), Color.blue(c)),
+                    Color.argb(70, Color.red(c), Color.green(c), Color.blue(c)),
+                    Color.argb(0, Color.red(c), Color.green(c), Color.blue(c))},
+                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+        }
     }
 
     public void setState(int newState) {
@@ -163,12 +177,13 @@ public class JarvisCoreView extends View {
         float pulse = 0.5f + 0.5f * (float) Math.sin(t * Math.PI * 2f);
         float energy = level;
 
-        // --- soft glow (layered translucent circles, no shader allocation) ---
-        float glow = radius * (0.78f + 0.05f * pulse + 0.08f * energy);
-        glowPaint.setColor(Color.argb((int) (26 + 26 * energy), Color.red(color), Color.green(color), Color.blue(color)));
-        canvas.drawCircle(cx, cy, glow, glowPaint);
-        glowPaint.setColor(Color.argb((int) (40 + 34 * energy), Color.red(color), Color.green(color), Color.blue(color)));
-        canvas.drawCircle(cx, cy, glow * 0.72f, glowPaint);
+        // --- soft radial glow (shader cached per state, positioned via matrix) ---
+        float glow = radius * (0.98f + 0.06f * pulse + 0.10f * energy);
+        shaderMatrix.setScale(glow / 100f, glow / 100f);
+        shaderMatrix.postTranslate(cx, cy);
+        glowGrad[Math.max(0, Math.min(COLORS.length - 1, state))].setLocalMatrix(shaderMatrix);
+        shaderPaint.setShader(glowGrad[Math.max(0, Math.min(COLORS.length - 1, state))]);
+        canvas.drawCircle(cx, cy, glow, shaderPaint);
 
         // --- outer tick ring (static dial) ---
         paint.setStyle(Paint.Style.STROKE);
@@ -181,6 +196,22 @@ public class JarvisCoreView extends View {
             float inner = radius * (i % 4 == 0 ? 0.88f : 0.905f);
             canvas.drawLine(cx + cos * inner, cy + sin * inner, cx + cos * ticks, cy + sin * ticks, paint);
         }
+
+        // --- counter-rotating HUD arcs ---
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(1.3f * density);
+        paint.setColor(Color.argb(90, Color.red(color), Color.green(color), Color.blue(color)));
+        float rA = radius * 0.88f;
+        arcRect.set(cx - rA, cy - rA, cx + rA, cy + rA);
+        for (int i = 0; i < 4; i++) canvas.drawArc(arcRect, -t * 360f + i * 90f, 26f, false, paint);
+        float rB = radius * 0.69f;
+        arcRect.set(cx - rB, cy - rB, cx + rB, cy + rB);
+        paint.setColor(Color.argb(70, 255, 255, 255));
+        for (int i = 0; i < 3; i++) canvas.drawArc(arcRect, t * 540f + i * 120f, 18f, false, paint);
+
+        // --- tilted 3D orbit rings with satellites ---
+        drawOrbit(canvas, cx, cy, radius * 0.93f, radius * 0.30f, -0.42f, t, 0xFF8B6CFF, 2);
+        drawOrbit(canvas, cx, cy, radius * 0.86f, radius * 0.24f, 0.58f, -t, 0xFF56A4FF, 1);
 
         // --- state specific outer ring ---
         paint.setStyle(Paint.Style.STROKE);
@@ -325,6 +356,32 @@ public class JarvisCoreView extends View {
             arcRect.set(cx - sr, cy - sr * 0.3f, cx + sr, cy + sr * 0.9f);
             canvas.drawArc(arcRect, 0f, 180f, false, paint);
             canvas.drawLine(cx, cy + sr * 0.9f, cx, cy + sr * 1.35f, paint);
+        }
+    }
+
+    /** Tilted elliptical orbit (fake 3D) with glowing satellites moving along it. */
+    private void drawOrbit(Canvas canvas, float cx, float cy, float rx, float ry, float rotation,
+                           float t, int orbitColor, int satellites) {
+        float cosR = (float) Math.cos(rotation), sinR = (float) Math.sin(rotation);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(1.2f * density);
+        paint.setColor(Color.argb(60, Color.red(orbitColor), Color.green(orbitColor), Color.blue(orbitColor)));
+        canvas.save();
+        canvas.rotate((float) Math.toDegrees(rotation), cx, cy);
+        arcRect.set(cx - rx, cy - ry, cx + rx, cy + ry);
+        canvas.drawOval(arcRect, paint);
+        canvas.restore();
+        paint.setStyle(Paint.Style.FILL);
+        for (int s = 0; s < satellites; s++) {
+            double a = (t + s * 0.5) * Math.PI * 2;
+            float x = (float) (Math.cos(a) * rx);
+            float y = (float) (Math.sin(a) * ry);
+            float px = cx + x * cosR - y * sinR;
+            float py = cy + x * sinR + y * cosR;
+            paint.setColor(Color.argb(70, Color.red(orbitColor), Color.green(orbitColor), Color.blue(orbitColor)));
+            canvas.drawCircle(px, py, 5f * density, paint);
+            paint.setColor(Color.argb(240, Color.red(orbitColor), Color.green(orbitColor), Color.blue(orbitColor)));
+            canvas.drawCircle(px, py, 2.2f * density, paint);
         }
     }
 

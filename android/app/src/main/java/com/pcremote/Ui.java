@@ -288,9 +288,11 @@ public class Ui {
         return box;
     }
 
-    /** Hero panel with aurora tint. */
+    /** Hero panel with aurora tint and an animated glowing rim. */
     public LinearLayout heroCard() {
-        LinearLayout box = new LinearLayout(a);
+        GlowCard box = new GlowCard(a, 30f, dark
+                ? new int[]{Color.argb(0, 45, 226, 208), Color.argb(170, 45, 226, 208), Color.argb(190, 139, 108, 255), Color.argb(0, 45, 226, 208)}
+                : new int[]{Color.argb(0, 9, 134, 128), Color.argb(150, 9, 134, 128), Color.argb(170, 112, 70, 232), Color.argb(0, 9, 134, 128)});
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(18), dp(20), dp(18));
         box.setBackground(aurora(30));
@@ -299,6 +301,20 @@ public class Ui {
         lp.setMargins(0, dp(8), 0, dp(6));
         box.setLayoutParams(lp);
         return box;
+    }
+
+    /** Sweep-border colours for dark gradient surfaces (white sheen). */
+    public int[] whiteGlow() {
+        return new int[]{Color.argb(0, 255, 255, 255), Color.argb(150, 255, 255, 255), Color.argb(40, 255, 255, 255), Color.argb(0, 255, 255, 255)};
+    }
+
+    /** Circular animated gauge (CPU / RAM / disk). */
+    public RingGaugeView gauge(String label, int color) {
+        RingGaugeView g = new RingGaugeView(a);
+        g.setColors(color, dark ? Color.rgb(28, 36, 56) : Color.rgb(226, 232, 244), text(), muted());
+        g.setLabel(label);
+        g.setPercent(-1);
+        return g;
     }
 
     /** Small rounded icon badge (e.g. 44 dp square with tinted background). */

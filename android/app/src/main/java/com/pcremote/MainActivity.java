@@ -253,6 +253,8 @@ public class MainActivity extends Activity {
     private LinearLayout dashWindowsBox;
     private TextView dashActivityView;
     private int dashCpuShown = -1, dashRamShown = -1, dashDiskShown = -1;
+    private RingGaugeView dashCpuGauge, dashRamGauge, dashDiskGauge;
+    private int lastRenderedTab = -1;
     private int dashGen = 0;
     private JSONObject dashboardData;
     private final Runnable voiceRestart = new Runnable() {
@@ -286,6 +288,53 @@ public class MainActivity extends Activity {
             try { requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7); } catch (Exception ignored) { }
         }
 
+        if (state == null) {
+            showSplash();
+            postUiDelayed(this::startMainFlow, 1600);
+        } else {
+            startMainFlow();
+        }
+    }
+
+    /** Branded intro: 3D holographic globe + title, shown for ~1.6 s on cold start. */
+    private void showSplash() {
+        try {
+            screen = SCREEN_LOADING;
+            FrameLayout root = new FrameLayout(this);
+            root.setBackground(ui.auroraBg());
+            LinearLayout box = ui.column();
+            box.setGravity(Gravity.CENTER_HORIZONTAL);
+            HoloOrbView orb = new HoloOrbView(this, ui.accent(), ui.accent2(), ui.teal());
+            box.addView(orb, new LinearLayout.LayoutParams(ui.dp(270), ui.dp(270)));
+            TextView title = ui.bold("PC REMOTE CONTROL", 19, ui.text());
+            title.setLetterSpacing(0.16f);
+            title.setGravity(Gravity.CENTER);
+            box.addView(title);
+            TextView sub = ui.bold("JARVIS ULTIMATE", 12, ui.accent());
+            sub.setLetterSpacing(0.34f);
+            sub.setGravity(Gravity.CENTER);
+            sub.setPadding(0, ui.dp(8), 0, 0);
+            box.addView(sub);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            root.addView(box, lp);
+            setContentView(root);
+            orb.setRunning(true);
+            orb.setAlpha(0f);
+            orb.setScaleX(0.78f);
+            orb.setScaleY(0.78f);
+            orb.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(750).setInterpolator(new DecelerateInterpolator()).start();
+            title.setAlpha(0f);
+            title.setTranslationY(ui.dp(14));
+            title.animate().alpha(1f).translationY(0f).setStartDelay(280).setDuration(480).setInterpolator(new DecelerateInterpolator()).start();
+            sub.setAlpha(0f);
+            sub.animate().alpha(1f).setStartDelay(520).setDuration(480).start();
+        } catch (Throwable t) {
+            reportClientLog("SPLASH " + stackTrace(t));
+        }
+    }
+
+    private void startMainFlow() {
+        if (destroyed) return;
         Profile active = null;
         String activeId = Profile.activeId(this);
         for (Profile p : profiles) if (p.id.equals(activeId)) active = p;
@@ -1744,6 +1793,8 @@ public class MainActivity extends Activity {
 
     private void renderTab() {
         if (contentBox == null) return;
+        final int direction = (lastRenderedTab < 0 || currentTab >= lastRenderedTab) ? 1 : -1;
+        lastRenderedTab = currentTab;
         stopDashboard();
         if (jarvisCore != null) jarvisCore.setRunning(false);
         stopScreenStream();
@@ -1788,6 +1839,9 @@ public class MainActivity extends Activity {
         dashCpuShown = -1;
         dashRamShown = -1;
         dashDiskShown = -1;
+        dashCpuGauge = null;
+        dashRamGauge = null;
+        dashDiskGauge = null;
         mediaTrackView = null;
         mediaVolumeLabel = null;
         netInfoView = null;
@@ -1808,6 +1862,7 @@ public class MainActivity extends Activity {
             buildHome();
             startDashboardPolling();
             ui.animateIn(contentBox);
+            slideContentIn(direction);
             return;
         }
         LinearLayout head = ui.row();
@@ -1839,6 +1894,15 @@ public class MainActivity extends Activity {
             default: buildVoiceTab(); break;
         }
         ui.animateIn(contentBox);
+        slideContentIn(direction);
+    }
+
+    /** Slides the tab content in from the side matching the navigation direction. */
+    private void slideContentIn(int direction) {
+        if (contentBox == null) return;
+        contentBox.animate().cancel();
+        contentBox.setTranslationX(direction * ui.dp(34));
+        contentBox.animate().translationX(0f).setDuration(300).setInterpolator(new DecelerateInterpolator(1.8f)).start();
     }
 
     // -- Home dashboard -------------------------------------------------
@@ -1888,23 +1952,19 @@ public class MainActivity extends Activity {
         updateHero();
 
         // ---------- 2. JARVIS quick button ----------
-        LinearLayout jarvisBtn = new LinearLayout(this);
+        GlowCard jarvisBtn = new GlowCard(this, 28f, ui.whiteGlow());
         jarvisBtn.setOrientation(LinearLayout.HORIZONTAL);
         jarvisBtn.setGravity(Gravity.CENTER_VERTICAL);
-        jarvisBtn.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
+        jarvisBtn.setPadding(ui.dp(14), ui.dp(10), ui.dp(18), ui.dp(10));
         jarvisBtn.setBackground(ui.heroRipple(28));
         jarvisBtn.setElevation(ui.dp(4));
         LinearLayout.LayoutParams jbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         jbLp.setMargins(0, ui.dp(6), 0, ui.dp(6));
         jarvisBtn.setLayoutParams(jbLp);
-        LinearLayout jIcon = new LinearLayout(this);
-        jIcon.setGravity(Gravity.CENTER);
-        jIcon.setBackground(ui.rounded(Color.argb(56, 255, 255, 255), 18));
-        ImageView micIcon = new ImageView(this);
-        micIcon.setImageResource(R.drawable.ic_mic);
-        micIcon.setImageTintList(ColorStateList.valueOf(Color.WHITE));
-        jIcon.addView(micIcon, new LinearLayout.LayoutParams(ui.dp(26), ui.dp(26)));
-        jarvisBtn.addView(jIcon, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
+        JarvisCoreView jCore = new JarvisCoreView(this);
+        jCore.setRunning(true);
+        jCore.setContentDescription("Джарвис");
+        jarvisBtn.addView(jCore, new LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)));
         LinearLayout jTexts = ui.column();
         jTexts.setPadding(ui.dp(14), 0, 0, 0);
         jTexts.addView(ui.bold("ДЖАРВИС", 18, Color.WHITE));
@@ -1924,36 +1984,29 @@ public class MainActivity extends Activity {
         LinearLayout metrics = ui.row();
         metrics.setGravity(Gravity.TOP);
         LinearLayout cpuCol = ui.column();
-        cpuCol.addView(ui.text("ПРОЦЕССОР", 10.5f, ui.muted()));
-        dashCpuValue = ui.display("—", 26, ui.text());
-        cpuCol.addView(dashCpuValue);
-        dashCpuMeter = ui.meter(0, ui.accent());
-        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8));
-        mLp.setMargins(0, ui.dp(6), 0, ui.dp(4));
-        cpuCol.addView(dashCpuMeter, mLp);
+        cpuCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        dashCpuGauge = ui.gauge("Процессор", ui.accent());
+        cpuCol.addView(dashCpuGauge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(112)));
         dashCpuSub = ui.text("нет данных", 11, ui.muted());
+        dashCpuSub.setGravity(Gravity.CENTER);
         cpuCol.addView(dashCpuSub);
         ui.addWeighted(metrics, cpuCol, 1f);
 
         LinearLayout ramCol = ui.column();
-        ramCol.addView(ui.text("ПАМЯТЬ", 10.5f, ui.muted()));
-        dashRamValue = ui.display("—", 26, ui.text());
-        ramCol.addView(dashRamValue);
-        dashRamMeter = ui.meter(0, ui.accent2());
-        ramCol.addView(dashRamMeter, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)));
+        ramCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        dashRamGauge = ui.gauge("Память", ui.accent2());
+        ramCol.addView(dashRamGauge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(112)));
         dashRamSub = ui.text("нет данных", 11, ui.muted());
-        dashRamSub.setPadding(0, ui.dp(4), 0, 0);
+        dashRamSub.setGravity(Gravity.CENTER);
         ramCol.addView(dashRamSub);
         ui.addWeighted(metrics, ramCol, 1f);
 
         LinearLayout diskCol = ui.column();
-        diskCol.addView(ui.text("ДИСК C:", 10.5f, ui.muted()));
-        dashDiskValue = ui.display("—", 26, ui.text());
-        diskCol.addView(dashDiskValue);
-        dashDiskMeter = ui.meter(0, ui.teal());
-        diskCol.addView(dashDiskMeter, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)));
+        diskCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        dashDiskGauge = ui.gauge("Диск C:", ui.teal());
+        diskCol.addView(dashDiskGauge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(112)));
         dashDiskSub = ui.text("нет данных", 11, ui.muted());
-        dashDiskSub.setPadding(0, ui.dp(4), 0, 0);
+        dashDiskSub.setGravity(Gravity.CENTER);
         diskCol.addView(dashDiskSub);
         ui.addWeighted(metrics, diskCol, 1f);
         sys.addView(metrics);
@@ -2131,6 +2184,7 @@ public class MainActivity extends Activity {
                 }
             }
             if (dashCpuMeter != null) dashCpuMeter.setPercent(cpuKnown ? (int) Math.round(cpu) : 0);
+            if (dashCpuGauge != null) dashCpuGauge.setPercent(cpuKnown ? (int) Math.round(cpu) : -1);
             if (dashCpuSub != null) {
                 int cores = s.optInt("cpu_count", 0);
                 dashCpuSub.setText(cores > 0 ? cores + " ядер" : "нет данных");
@@ -2148,6 +2202,7 @@ public class MainActivity extends Activity {
                 }
             }
             if (dashRamMeter != null) dashRamMeter.setPercent(memKnown ? (int) Math.round(mem) : 0);
+            if (dashRamGauge != null) dashRamGauge.setPercent(memKnown ? (int) Math.round(mem) : -1);
             if (dashRamSub != null) {
                 dashRamSub.setText(memKnown
                         ? formatSize(s.optLong("mem_used")) + " из " + formatSize(s.optLong("mem_total"))
@@ -2163,8 +2218,10 @@ public class MainActivity extends Activity {
                     dashDiskShown = used;
                 }
                 if (dashDiskMeter != null) dashDiskMeter.setPercent(used);
+                if (dashDiskGauge != null) dashDiskGauge.setPercent(used);
                 if (dashDiskSub != null) dashDiskSub.setText("свободно " + formatSize(free));
             } else {
+                if (dashDiskGauge != null) dashDiskGauge.setPercent(-1);
                 if (dashDiskValue != null) { dashDiskValue.setText("—"); dashDiskShown = -1; }
                 if (dashDiskSub != null) dashDiskSub.setText("нет данных");
             }
