@@ -73,7 +73,7 @@ except ImportError:  # pragma: no cover
     ImageGrab = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "3.3.6"
+VERSION = "3.3.7"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -1376,7 +1376,28 @@ _ACTION_DETAILS = {
     "lock": "Экран заблокирован", "sleep": "Перевод в спящий режим", "hibernate": "Перевод в гибернацию",
     "shutdown": f"Выключение через {SHUTDOWN_DELAY} с", "restart": f"Перезагрузка через {SHUTDOWN_DELAY} с",
     "cancel_shutdown": "Выключение отменено",
+    "screenshot": "Скриншот сохранён", "monitor_next": "Окно на другой монитор", "monitor_prev": "Окно на предыдущий монитор",
+    "show_desktop": "Свернуть все окна", "task_view": "Представление задач", "maximize": "Развернуть окно",
+    "minimize": "Свернуть окно", "close_window": "Закрыть окно",
 }
+
+_EXTRA_KEYS = {
+    "monitor_next": "win+shift+right", "monitor_prev": "win+shift+left",
+    "show_desktop": "win+d", "task_view": "win+tab",
+    "maximize": "win+up", "minimize": "win+down", "close_window": "alt+f4",
+}
+
+
+def save_screenshot() -> str:
+    """Grab the current screen and save it into the PCRemote folder."""
+    _require_windows()
+    if ImageGrab is None:
+        raise RuntimeError("Pillow не установлен — скриншот недоступен")
+    image = ImageGrab.grab()
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    name = "screenshot_" + time.strftime("%Y%m%d_%H%M%S") + ".png"
+    image.save(str(UPLOAD_DIR / name))
+    return f"Скриншот сохранён: {name}"
 
 
 def run_action(action: str) -> str:
@@ -1392,6 +1413,11 @@ def run_action(action: str) -> str:
         return set_keep_awake(True)
     if value == "keep_awake_off":
         return set_keep_awake(False)
+    if value == "screenshot":
+        return save_screenshot()
+    if value in _EXTRA_KEYS:
+        perform_key(_EXTRA_KEYS[value])
+        return _ACTION_DETAILS.get(value, value)
     perform_action(value)
     return _ACTION_DETAILS.get(value, value)
 
@@ -1426,6 +1452,8 @@ APP_WHITELIST = {
         "title": "Поиск в Яндекс Музыке",
         "url": "https://music.yandex.ru/search?text={q}",
     },
+    "start_menu": {"title": "Приложение", "start_menu": True},
+    "web_open": {"title": "Сайт", "web": True},
     "telegram": {
         "title": "Telegram",
         "names": ["telegram", "телеграм"],
@@ -1509,6 +1537,47 @@ def close_app(app: str) -> str:
     return f"Закрываю: {title}"
 
 
+def _find_shortcut_fuzzy(name: str) -> str | None:
+    """Best Start Menu / Desktop shortcut for a free-form app name ("стим" -> Steam.lnk)."""
+    wanted = name.lower().replace("ё", "е").strip()
+    if not wanted:
+        return None
+    roots = [
+        Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
+        Path(os.environ.get("PROGRAMDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
+        Path(os.environ.get("USERPROFILE", "")) / "Desktop",
+        Path(os.environ.get("PUBLIC", "")) / "Desktop",
+    ]
+    skip = ("uninstall", "удалить", "деинсталл", "readme", "справка", "help", "website", "сайт")
+    best_path = None
+    best_score = 0
+    for root in roots:
+        try:
+            for lnk in root.rglob("*.lnk"):
+                stem = lnk.stem.lower().replace("ё", "е").strip()
+                if any(word in stem for word in skip):
+                    continue
+                score = 0
+                if stem == wanted:
+                    score = 100
+                elif stem.startswith(wanted):
+                    score = 80
+                elif wanted in stem:
+                    score = 70
+                elif stem in wanted and len(stem) >= 3:
+                    score = 60
+                else:
+                    words = [w for w in re.split(r"[\s\-_]+", wanted) if len(w) >= 3]
+                    if words and all(w in stem for w in words):
+                        score = 50
+                if score > best_score:
+                    best_score = score
+                    best_path = str(lnk)
+        except OSError:
+            continue
+    return best_path
+
+
 def open_app(app: str, query: str = "") -> str:
     """Launch an app or site from the fixed allow-list (never arbitrary commands)."""
     _require_windows()
@@ -1520,6 +1589,26 @@ def open_app(app: str, query: str = "") -> str:
         # No song/artist given: just open the desktop app instead of an empty web search.
         key = "yandex_music"
         spec = APP_WHITELIST[key]
+    if spec.get("start_menu"):
+        name = re.sub(r"[\x00-\x1f\x7f]", "", str(query or ""))[:80].strip()
+        if not name:
+            raise ValueError("Не указано название приложения")
+        lnk = _find_shortcut_fuzzy(name)
+        if not lnk:
+            raise RuntimeError(f"Не нашла приложение «{name}». Проверьте название или запустите вручную.")
+        os.startfile(lnk)  # noqa: S606 - shortcut from the user's own Start Menu
+        return f"Запускаю: {Path(lnk).stem}"
+    if spec.get("web"):
+        raw_url = re.sub(r"[\x00-\x1f\x7f\s]", "", str(query or ""))[:500]
+        if not raw_url:
+            raise ValueError("Не указан адрес сайта")
+        if not raw_url.lower().startswith(("http://", "https://")):
+            raw_url = "https://" + raw_url
+        parsed_url = urlparse(raw_url)
+        if not parsed_url.netloc or "." not in parsed_url.netloc:
+            raise ValueError("Некорректный адрес сайта")
+        webbrowser.open(raw_url)
+        return f"Открываю сайт: {parsed_url.netloc}"
     title = spec["title"]
     want_play = bool(spec.get("play"))
     already_running = bool(_app_processes(spec)) if want_play else False

@@ -188,6 +188,7 @@ public class MainActivity extends Activity {
     private Switch voiceSpeakSwitch;
     private Switch aiSwitch;
     private boolean ttsSpeaking = false;
+    private boolean wakeListening = false;
     private boolean autoRestartVoice = false;
     private boolean updatingSwitches = false;
     private long voiceStartedAt = 0;
@@ -1492,6 +1493,7 @@ public class MainActivity extends Activity {
     private void stopVoice() {
         uiHandler.removeCallbacks(voiceRestart);
         autoRestartVoice = false;
+        wakeListening = false;
         if (voice != null) voice.stop();
         voiceListening = false;
         stopVoicePulse();
@@ -1531,7 +1533,7 @@ public class MainActivity extends Activity {
         if (screen != SCREEN_CONTROL || currentTab != 7 || client == null || destroyed) return;
         if (ttsSpeaking) {
             // Assistant is still talking — wait until it finishes so the mic does not hear it.
-            if (autoRestartVoice) scheduleVoiceRestart(350);
+            if (autoRestartVoice || wakeListening) scheduleVoiceRestart(350);
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -1616,7 +1618,7 @@ public class MainActivity extends Activity {
 
     private void scheduleVoiceRestart(long delayMs) {
         uiHandler.removeCallbacks(voiceRestart);
-        if (autoRestartVoice && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+        if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
             if (ttsSpeaking) delayMs = Math.max(delayMs, 500);
             uiHandler.postDelayed(voiceRestart, delayMs);
         }
@@ -1727,7 +1729,9 @@ public class MainActivity extends Activity {
                 if (voice.isNetworkConnectionRequired()) score += 5; // neural/network voices sound livelier
                 String name = voice.getName() == null ? "" : voice.getName().toLowerCase(Locale.ROOT);
                 if (name.contains("local")) score -= 3;
-                if (name.contains("female") || name.contains("ruf")) score += 2;
+                // Jarvis-like: calm male voice is preferred over female
+                if (name.contains("male") || name.contains("rud") || name.contains("dmit") || name.contains("yuri")) score += 4;
+                if (name.contains("female") || name.contains("ruf")) score -= 2;
                 if (score > bestScore) {
                     bestScore = score;
                     best = voice;
@@ -1754,8 +1758,8 @@ public class MainActivity extends Activity {
                         tts.setLanguage(Locale.getDefault());
                     }
                     selectBestRussianVoice();
-                    tts.setSpeechRate(0.97f);
-                    tts.setPitch(1.03f);
+                    tts.setSpeechRate(0.93f);
+                    tts.setPitch(0.9f);
                 } catch (Exception ignored) { }
                 if (!pendingSpeech.isEmpty()) {
                     String toSay = pendingSpeech;
@@ -1785,7 +1789,7 @@ public class MainActivity extends Activity {
     private void onTtsFinished() {
         uiHandler.post(() -> {
             ttsSpeaking = false;
-            if (autoRestartVoice && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+            if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
                 scheduleVoiceRestart(400);
             }
         });
@@ -1813,24 +1817,27 @@ public class MainActivity extends Activity {
     }
 
     private static final String AI_SYSTEM_PROMPT =
-            "Ты — голосовой помощник для управления Windows-компьютером через приложение PC Remote Control. "
+            "Ты — Джарвис, голосовой дворецкий-помощник для управления Windows-компьютером через приложение PC Remote Control. "
             + "Пользователь говорит по-русски. Верни ТОЛЬКО один JSON-объект без пояснений и без markdown: "
             + "{\"kind\":\"...\",\"value\":\"...\",\"query\":\"\",\"label\":\"...\",\"dangerous\":false,\"repeat\":1}. "
             + "Допустимые kind и value: "
-            + "action — value одно из: click, doubleclick, rightclick, middleclick, scrollup, scrolldown, volumeup, volumedown, volumemute, playpause, nexttrack, prevtrack, stop, lock, unlock, sleep, hibernate, shutdown, restart, cancel_shutdown, screensaver_off, screensaver_on, keep_awake_on, keep_awake_off; "
-            + "key — value клавиша или сочетание: enter, esc, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1..f12, ctrl+c, ctrl+v, ctrl+x, ctrl+z, ctrl+s, ctrl+a, alt+tab, alt+f4, win+d, win+e, ctrl+shift+esc, win+shift+right (переместить активное окно на следующий монитор), win+shift+left (на предыдущий монитор); "
+            + "action — value одно из: click, doubleclick, rightclick, middleclick, scrollup, scrolldown, volumeup, volumedown, volumemute, playpause, nexttrack, prevtrack, stop, lock, unlock, sleep, hibernate, shutdown, restart, cancel_shutdown, screensaver_off, screensaver_on, keep_awake_on, keep_awake_off, screenshot (сделать скриншот экрана ПК), monitor_next (окно на другой монитор), monitor_prev (на предыдущий монитор), show_desktop (свернуть все окна), task_view (представление задач), maximize (развернуть окно), minimize (свернуть окно), close_window (закрыть окно); "
+            + "key — value клавиша или сочетание: enter, esc, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1..f12, ctrl+c, ctrl+v, ctrl+x, ctrl+z, ctrl+s, ctrl+a, alt+tab, alt+f4, win+d, win+e, ctrl+shift+esc, win+tab, win+up, win+down, win+shift+right, win+shift+left; "
             + "type — value текст, который надо напечатать на компьютере; "
-            + "app — value одно из: yandex_music, yandex_music_play, yandex_music_search, telegram, browser, youtube, youtube_search, web_search, calculator, notepad, settings; query — поисковый запрос для youtube_search, web_search или yandex_music_search (название песни или исполнителя); "
+            + "app — value одно из: yandex_music, yandex_music_play, yandex_music_search, telegram, browser, youtube, youtube_search, web_search, calculator, notepad, settings, start_menu, web_open; query — поисковый запрос для youtube_search, web_search или yandex_music_search (название песни или исполнителя), название программы для start_menu, адрес сайта для web_open; "
+            + "start_menu — открыть ЛЮБОЕ приложение, установленное на компьютере: в query напиши название программы на русском или английском («открой стим» → app, start_menu, query «Steam»; «открой телеграм» → app, telegram; «открой дискорд» → app, start_menu, query «Discord»); web_open — открыть сайт по адресу из query (http/https); "
             + "yandex_music — открыть приложение Яндекс Музыка на компьютере (используй его, если просят просто включить/открыть/запустить Яндекс Музыку, в том числе «с приложения», «в приложении»); yandex_music_play — открыть Яндекс Музыку и начать воспроизведение; yandex_music_search — ТОЛЬКО когда названа конкретная песня, исполнитель или альбом (query обязателен); "
             + "app_close — value yandex_music или telegram, чтобы закрыть приложение; "
             + "status — показать состояние ПК; clip_get — получить буфер обмена ПК; clip_send — отправить буфер обмена телефона на ПК; "
             + "say — value текст, который помощник произнесёт вслух; chat — value короткий дружелюбный ответ пользователю. "
             + "label — короткое описание действия на русском. dangerous=true только для shutdown, restart, sleep, hibernate. "
             + "repeat — сколько раз повторить действие (1..10, например «громче на пять» → volumeup, repeat 5). "
-            + "Примеры: «включи любую песню в яндекс музыке» → app, yandex_music_play; «включи песню кино» → app, yandex_music_search, query «кино»; «включи яндекс музыку с приложения Яндекс Музыка» → app, yandex_music; «выключи/закрой яндекс музыку» → app_close, yandex_music; «открой ютуб» → app, youtube; «выведи окно на другой монитор» → key, win+shift+right; «верни окно на первый монитор» → key, win+shift+left. "
+            + "Примеры: «включи любую песню в яндекс музыке» → app, yandex_music_play; «включи песню кино» → app, yandex_music_search, query «кино»; «включи яндекс музыку с приложения Яндекс Музыка» → app, yandex_music; «выключи/закрой яндекс музыку» → app_close, yandex_music; «открой ютуб» → app, youtube; «открой стим» → app, start_menu, query «Steam»; «открой сайт вконтакте» → app, web_open, query «https://vk.com»; «сделай скриншот» → action, screenshot; «выведи окно на другой монитор» → action, monitor_next; «верни окно на первый монитор» → action, monitor_prev; «разверни окно» → action, maximize; «сверни окно» → action, minimize. "
             + "Всегда возвращай ТОЛЬКО kind из списка выше и value строго из списка — никаких своих названий вроде openApp, close_app, play_music, command. "
-            + "Если просят открыть приложение, которого нет в списке app, верни kind=chat с извинением. "
-            + "Если это вопрос или просто разговор — kind=chat, а в value дай короткий дружелюбный ответ по-русски (1–2 предложения).";
+            + "Если пользователь просит открыть программу — используй start_menu с её названием, не отказывайся. "
+            + "Если просьба в принципе невыполнима этими командами (например, что-то купить или изменить в самой программе) — честно скажи об этом в kind=chat. "
+            + "Если это вопрос или просто разговор — kind=chat, а в value дай короткий дружелюбный ответ по-русски (1–2 предложения). "
+            + "Говори кратко, уверенно и с лёгкой вежливой иронией, как личный дворецкий Джарвис: обращайся «сэр», на похвалу отвечай «Всегда к вашим услугам, сэр».";
 
     private boolean aiHasConfig() {
         return !prefs.getString("ai_key", "").isEmpty()
@@ -1843,6 +1850,32 @@ public class MainActivity extends Activity {
     }
 
     private void handleVoiceCommand(final String text, final boolean fromVoice) {
+        // Wake word: "Джарвис, ..." — strip it; a bare "Джарвис" gets "Слушаю, сэр".
+        String phrase = text == null ? "" : text.trim();
+        String lower = phrase.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("эй, джарвис") || lower.startsWith("эй джарвис")) {
+            phrase = phrase.substring(phrase.indexOf("джарвис", lower.startsWith("эй, джарвис") ? 4 : 3) + 7).trim();
+        } else if (lower.startsWith("джарвис")) {
+            phrase = phrase.substring(7).trim();
+        }
+        phrase = phrase.replaceFirst("^[\\s,.:;!\\-—]+", "").trim();
+        if (phrase.isEmpty()) {
+            // Bare wake word: answer "Слушаю, сэр." and keep the mic open for the actual command.
+            wakeListening = true;
+            String reply = "Слушаю, сэр.";
+            if (voiceResultView != null) {
+                voiceResultView.setText(reply);
+                voiceResultView.setTextColor(ui.text());
+            }
+            if (voiceStateView != null) {
+                voiceStateView.setText("Слушаю команду…");
+                voiceStateView.setTextColor(ui.accent());
+            }
+            speakReply(reply);
+            if (!ttsSpeaking) scheduleVoiceRestart(300);
+            return;
+        }
+        wakeListening = false;
         // AI-first: when an AI assistant is configured, every phrase goes to it;
         // the built-in parser stays as an instant fallback when AI is off or unreachable.
         if (aiConfigured()) {
@@ -1850,10 +1883,10 @@ public class MainActivity extends Activity {
                 voiceResultView.setText("«" + text + "» → думаю…");
                 voiceResultView.setTextColor(ui.muted());
             }
-            askAi(text, fromVoice, true);
+            askAi(phrase, fromVoice, true);
             return;
         }
-        VoiceCommands.Command cmd = VoiceCommands.parse(text);
+        VoiceCommands.Command cmd = VoiceCommands.parse(phrase);
         if ("ai".equals(cmd.kind)) {
             showAiNotConfigured(fromVoice);
             return;
@@ -1957,6 +1990,17 @@ public class MainActivity extends Activity {
         if (kind.equals("shortcut") || kind.equals("hotkey") || kind.equals("keypress") || kind.equals("press")) kind = "key";
         if (kind.equals("reply") || kind.equals("answer") || kind.equals("talk") || kind.equals("message")) kind = "chat";
         if (kind.equals("command")) kind = "action";
+        if (kind.equals("screenshot") || kind.equals("скриншот") || kind.equals("screen_shot")) { kind = "action"; value = "screenshot"; }
+        if (kind.equals("open_url") || kind.equals("url") || kind.equals("website") || kind.equals("site") || kind.equals("web")) {
+            kind = "app";
+            if (query.isEmpty()) query = value;
+            value = "web_open";
+        }
+        if (kind.equals("open_program") || kind.equals("program") || kind.equals("launch") || kind.equals("open_any") || kind.equals("start_menu")) {
+            kind = "app";
+            if (query.isEmpty()) query = value;
+            value = "start_menu";
+        }
         String lowValue = value.toLowerCase(Locale.ROOT);
         if ((kind.equals("action") || kind.equals("key")) && (lowValue.contains("monitor") || lowValue.contains("монитор") || lowValue.contains("move_to") || lowValue.contains("another_screen"))) {
             kind = "key";
@@ -1965,7 +2009,13 @@ public class MainActivity extends Activity {
         }
         if (kind.equals("app") || kind.equals("app_close")) {
             String v = value.toLowerCase(Locale.ROOT);
-            if (v.contains("яндекс") || v.contains("yandex") || v.contains("music") || v.contains("музык")) {
+            if (v.contains("start_menu") || v.contains("start menu") || v.contains("any_app") || v.equals("program")) {
+                v = "start_menu";
+                if (query.isEmpty()) query = value;
+            } else if (v.contains("web_open") || v.contains("open_url") || v.contains("website")) {
+                v = "web_open";
+                if (query.isEmpty()) query = value;
+            } else if (v.contains("яндекс") || v.contains("yandex") || v.contains("music") || v.contains("музык")) {
                 if (kind.equals("app_close")) v = "yandex_music";
                 else if (v.contains("search") || v.contains("поиск")) v = "yandex_music_search";
                 else if (v.contains("play") || v.contains("включ") || v.contains("игра") || v.contains("воспроизв")) v = "yandex_music_play";
@@ -2282,13 +2332,14 @@ public class MainActivity extends Activity {
 
         contentBox.addView(ui.section("Что можно сказать"));
         LinearLayout help = ui.card();
-        help.addView(ui.text("• Приложения: «включи Яндекс Музыку», «включи любую песню», «включи песню кино», «закрой Яндекс Музыку», «открой Telegram», «открой калькулятор», «открой блокнот», «открой браузер», «открой ютуб», «параметры Windows»\n"
+        help.addView(ui.text("• Обращение: скажите «Джарвис» — отвечу «Слушаю, сэр» и услышу команду; можно сразу «Джарвис, включи музыку»\n"
+                + "• Приложения: «включи Яндекс Музыку», «включи любую песню», «включи песню кино», «закрой Яндекс Музыку», «открой Telegram», «открой стим» (любая программа из меню «Пуск»), «открой сайт vk.com», «открой калькулятор», «открой блокнот», «открой браузер», «открой ютуб», «параметры Windows»\n"
                 + "• Поиск: «найди в ютубе музыка для тренировки», «загугли погода на завтра»\n"
                 + "• Помощник: «который час», «скажи доброе утро», «привет», «спасибо», «как тебя зовут»\n"
                 + "• Громкость: «громче», «тише на три», «без звука»\n"
                 + "• Медиа: «пауза», «следующий трек», «предыдущий трек», «стоп»\n"
                 + "• Питание: «заблокируй компьютер», «разблокируй», «спящий режим», «перезагрузи компьютер», «выключи компьютер», «отмени выключение»\n"
-                + "• Окна: «сверни все окна», «переключи окно», «закрой окно», «открой проводник», «диспетчер задач», «выведи окно на другой монитор», «верни окно на первый монитор»\n"
+                + "• Окна: «сверни все окна», «переключи окно», «закрой окно», «разверни окно», «сверни окно», «открой проводник», «диспетчер задач», «выведи окно на другой монитор», «верни окно на первый монитор», «сделай скриншот»\n"
                 + "• Ввод: «напиши привет мир», «нажми энтер», «нажми пробел», «стрелка вниз»\n"
                 + "• Мышь: «клик», «правый клик», «двойной клик», «прокрути вниз»\n"
                 + "• Буфер: «скопируй с пк», «отправь буфер на пк»\n"

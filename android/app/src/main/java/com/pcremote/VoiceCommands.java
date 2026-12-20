@@ -130,6 +130,13 @@ public class VoiceCommands {
         String original = raw == null ? "" : raw.trim();
         if (original.isEmpty()) return Command.unknown();
         String t = normalize(original);
+        // Wake word: "Джарвис, ..." — strip it; a bare "Джарвис" gets an answer.
+        if (t.equals("джарвис") || t.equals("эй джарвис") || t.equals("джарвис ты тут") || t.equals("джарвис привет")) {
+            return new Command("chat", "Слушаю, сэр.", "Приветствие", false, 1);
+        }
+        t = t.replaceFirst("^(?:эй\\s+)?джарвис\\s+", "").trim();
+        original = original.replaceFirst("(?i)^(?:эй[,\\s]+)?джарвис[,\\s]+", "").trim();
+        if (t.isEmpty()) return new Command("chat", "Слушаю, сэр.", "Приветствие", false, 1);
 
         Matcher typeMatcher = TYPE_PATTERN.matcher(original);
         if (typeMatcher.matches()) {
@@ -289,7 +296,18 @@ public class VoiceCommands {
             return key("win+shift+right", "Окно на другой монитор");
         }
 
+        // Screenshots
+        if (t.contains("скриншот") || t.contains("снимок экрана") || t.contains("скрин экрана")) {
+            return action("screenshot", "Скриншот", false);
+        }
+
         // Windows shortcuts
+        if ((t.contains("разверн") || t.contains("максимиз")) && (t.contains("окн") || t.contains("программ"))) {
+            return action("maximize", "Развернуть окно", false);
+        }
+        if ((t.contains("сверни") || t.contains("минимиз")) && t.contains("окно") && !t.contains("все")) {
+            return action("minimize", "Свернуть окно", false);
+        }
         if (t.contains("сверни") || t.contains("рабочий стол") || t.contains("покажи стол")) {
             return key("win+d", "Свернуть все окна");
         }
@@ -342,12 +360,42 @@ public class VoiceCommands {
             if (keyName != null) return key(keyName, "Клавиша " + keyName.toUpperCase(Locale.ROOT));
         }
 
+        // Sites by URL ("открой сайт vk.com") — matched on the original text because normalize() strips dots
+        Matcher siteMatcher = Pattern.compile(
+                "^(?:открой|открыть|запусти|перейди на|зайди на)\\s+(?:сайт\\s+|страницу\\s+)?((?:https?://)?[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?:/\\S*)?)$",
+                Pattern.CASE_INSENSITIVE).matcher(original);
+        if (siteMatcher.matches()) {
+            String url = siteMatcher.group(1);
+            return new Command("app", "web_open", "Открыть сайт: " + url, false, 1, url);
+        }
+
+        // Any installed app from the Start Menu ("открой стим", "запусти дискорд")
+        Matcher openAny = Pattern.compile("^(?:открой|открыть|запусти|запустить|включи|включить|покажи)\\s+(?:мне\\s+)?(?:приложение\\s+|программу\\s+)?(.+)$").matcher(t);
+        if (openAny.matches()) {
+            String name = openAny.group(1).trim();
+            if (name.startsWith("сайт") || name.startsWith("страниц")) {
+                String site = name.replaceFirst("^(сайт|страниц[ау])\\s*", "").trim();
+                if (site.contains("вконтакте") || site.equals("вк") || site.equals("vk")) site = "https://vk.com";
+                else if (site.contains("одноклассник")) site = "https://ok.ru";
+                else if (site.contains("гугл")) site = "https://google.com";
+                else if (site.contains("яндекс")) site = "https://ya.ru";
+                else if (site.contains("почт") || site.contains("gmail") || site.contains("джимейл")) site = "https://mail.google.com";
+                else site = "";
+                if (!site.isEmpty()) return new Command("app", "web_open", "Открыть сайт: " + site, false, 1, site);
+                return new Command("app", "web_search", "Найти в интернете: " + name, false, 1, name);
+            }
+            if (!name.isEmpty() && name.length() <= 60) {
+                return new Command("app", "start_menu", "Открыть: " + name, false, 1, name);
+            }
+        }
+
         return Command.unknown();
     }
 
     /** Examples shown in the voice tab. */
     public static List<String> examples() {
         List<String> list = new ArrayList<>();
+        list.add("Джарвис");
         list.add("Включи Яндекс Музыку");
         list.add("Включи любую песню");
         list.add("Закрой Яндекс Музыку");
