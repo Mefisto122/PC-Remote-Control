@@ -73,7 +73,7 @@ except ImportError:  # pragma: no cover
     ImageGrab = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "3.3.3"
+VERSION = "3.3.4"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10

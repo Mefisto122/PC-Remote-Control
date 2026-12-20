@@ -1625,18 +1625,72 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String preferredTtsEngine() {
+        // Google TTS has the most natural Russian voices (incl. high-quality network voices).
+        try {
+            getPackageManager().getPackageInfo("com.google.android.tts", 0);
+            return "com.google.android.tts";
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    private boolean hasInternet() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            android.net.Network network = cm.getActiveNetwork();
+            if (network == null) return false;
+            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void selectBestRussianVoice() {
+        if (tts == null) return;
+        try {
+            java.util.Set<android.speech.tts.Voice> voices = tts.getVoices();
+            if (voices == null) return;
+            boolean online = hasInternet();
+            android.speech.tts.Voice best = null;
+            int bestScore = Integer.MIN_VALUE;
+            for (android.speech.tts.Voice voice : voices) {
+                if (voice.getLocale() == null || !"ru".equals(voice.getLocale().getLanguage())) continue;
+                if (voice.isNetworkConnectionRequired() && !online) continue;
+                int score = voice.getQuality() * 10;
+                if (voice.isNetworkConnectionRequired()) score += 5; // neural/network voices sound livelier
+                String name = voice.getName() == null ? "" : voice.getName().toLowerCase(Locale.ROOT);
+                if (name.contains("local")) score -= 3;
+                if (name.contains("female") || name.contains("ruf")) score += 2;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = voice;
+                }
+            }
+            if (best != null) tts.setVoice(best);
+        } catch (Exception ignored) { }
+    }
+
     private void initTts() {
         if (tts != null) return;
-        tts = new TextToSpeech(this, status -> {
+        final String engine = preferredTtsEngine();
+        final TextToSpeech.OnInitListener listener = status -> {
             ttsReady = status == TextToSpeech.SUCCESS;
             if (ttsReady) {
                 try {
+                    android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                    tts.setAudioAttributes(attrs);
                     int result = tts.setLanguage(new Locale("ru", "RU"));
                     if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                         tts.setLanguage(Locale.getDefault());
                     }
-                    tts.setSpeechRate(1.05f);
-                    tts.setPitch(1.0f);
+                    selectBestRussianVoice();
+                    tts.setSpeechRate(0.97f);
+                    tts.setPitch(1.03f);
                 } catch (Exception ignored) { }
                 if (!pendingSpeech.isEmpty()) {
                     String toSay = pendingSpeech;
@@ -1644,7 +1698,12 @@ public class MainActivity extends Activity {
                     try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
                 }
             }
-        });
+        };
+        try {
+            tts = engine != null ? new TextToSpeech(this, listener, engine) : new TextToSpeech(this, listener);
+        } catch (Exception e) {
+            try { tts = new TextToSpeech(this, listener); } catch (Exception ignored) { }
+        }
     }
 
     private void speakReply(String text) {

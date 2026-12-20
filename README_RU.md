@@ -1,4 +1,4 @@
-# PC Remote Control 3.3.3
+# PC Remote Control 3.3.4
 
 Единая собственная система управления своим Windows-компьютером с Android-телефона (Samsung). Состоит из двух частей одного продукта:
 
@@ -51,6 +51,10 @@ docs/               инструкции, архитектура, безопас
 release/            готовые APK, EXE и архив для Windows
 ```
 
+## Что нового в 3.3.4
+
+- **Живой голос помощника:** приложение выбирает движок Google TTS, лучший русский голос (приоритет качественным сетевым/нейронным голосам, при отсутствии интернета — лучший локальный), мягкую скорость 0.97 и высоту 1.03, выводит звук как ассистент (USAGE_ASSISTANT). Если движок Google не установлен, используется системный.
+
 ## Что нового в 3.3.3
 
 - **Исправлена разблокировка с экрана входа/блокировки:** ошибка «Процесс winlogon.exe не найден» возникала из-за того, что psutil не отдаёт ID сессии процесса; теперь сессия определяется через WinAPI `ProcessIdToSessionId`, а при отсутствии `winlogon.exe` используется `LogonUI.exe`. Заодно исправлены определение «пользователь вошёл в Windows» (watchdog агента и завершение сервера экрана входа) и «экран заблокирован».
@@ -89,7 +93,7 @@ release/            готовые APK, EXE и архив для Windows
 
 ## Скачать готовые сборки
 
-GitHub Release v3.3.3: https://github.com/Mefisto122/PC-Remote-Control/releases/tag/v3.3.3
+GitHub Release v3.3.4: https://github.com/Mefisto122/PC-Remote-Control/releases/tag/v3.3.4
 (файлы `PCRemoteControl.apk` и `PC-Remote-Control-Windows.zip`). Они же лежат локально в папке `release/`.
 
 ## Быстрый старт
@@ -109,4 +113,4 @@ GitHub Release v3.3.3: https://github.com/Mefisto122/PC-Remote-Control/releases/
 
 ## Версия
 
-3.3.3
+3.3.4
