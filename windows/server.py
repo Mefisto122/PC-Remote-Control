@@ -78,7 +78,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "4.0.0"
+VERSION = "4.0.1"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -884,22 +884,45 @@ def _send_unicode(text: str) -> None:
         time.sleep(0.012)
 
 
+def _unlock_log(text: str) -> None:
+    """Persistent log of unlock attempts (user server, SYSTEM agent and the Winlogon helper all append here)."""
+    try:
+        PROGRAM_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(PROGRAM_DATA_DIR / "unlock.log", "a", encoding="utf-8") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{os.getpid()}] {text}\n")
+    except Exception:
+        pass
+
+
 def type_password_on_desktop(password: str) -> str:
     """Type the Windows password into the logon/lock screen shown on this desktop."""
     _require_windows()
     if not password:
         raise RuntimeError("Пароль Windows не задан. Задайте его в приложении: вкладка «ПК» → «Пароль Windows».")
-    _send_key_vk(0x10)  # Shift: dismisses the lock-screen picture without typing text
-    time.sleep(0.45)
-    _send_unicode(password)
-    time.sleep(0.15)
-    _send_key_vk(0x0D)  # Enter
-    deadline = time.time() + 8.0
-    while time.time() < deadline:
-        time.sleep(0.4)
-        if not _windows_locked():
-            return "Экран разблокирован — выполняется вход в Windows"
-    raise RuntimeError("Пароль отправлен, но экран всё ещё заблокирован. Проверьте пароль Windows.")
+    _unlock_log(f"type-password: start, password length {len(password)}, locked={_windows_locked()}")
+    last_error = ""
+    for attempt in range(1, 3):
+        _send_key_vk(0x10)  # Shift: dismisses the lock-screen picture without typing text
+        time.sleep(0.6)
+        if attempt > 1:
+            # Select any text that was typed by the previous attempt and clear it.
+            _send_inputs([_key_event(0x11, 0, 0), _key_event(0x41, 0, 0), _key_event(0x41, 0, 0x0002), _key_event(0x11, 0, 0x0002)])
+            time.sleep(0.15)
+            _send_key_vk(0x08)  # Backspace
+            time.sleep(0.15)
+        _send_unicode(password)
+        time.sleep(0.2)
+        _send_key_vk(0x0D)  # Enter
+        _unlock_log(f"type-password: attempt {attempt} sent")
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            time.sleep(0.4)
+            if not _windows_locked():
+                _unlock_log(f"type-password: unlocked on attempt {attempt}")
+                return "Экран разблокирован — выполняется вход в Windows"
+        last_error = "Пароль отправлен, но экран всё ещё заблокирован. Проверьте пароль Windows."
+        _unlock_log(f"type-password: attempt {attempt} failed, still locked")
+    raise RuntimeError(last_error)
 
 
 def _self_command(*args: str) -> str:
@@ -972,13 +995,17 @@ def do_unlock() -> str:
         return "ПК не заблокирован — экран уже активен"
     if BOOT_SERVER:
         return type_password_on_desktop(read_unlock_password() or "")
-    result = agent_call("POST", "/unlock", {}, timeout=15.0)
+    _unlock_log("user server: calling agent /unlock")
+    result = agent_call("POST", "/unlock", {}, timeout=40.0)
     if result is None:
+        _unlock_log("user server: agent unavailable")
         raise RuntimeError(
             "Агент разблокировки не запущен. Запустите на ПК INSTALL-UNLOCK-AGENT.bat от имени администратора (один раз)."
         )
     if not result.get("ok"):
+        _unlock_log(f"user server: agent error: {result.get('error')}")
         raise RuntimeError(str(result.get("error") or "Агент не смог разблокировать ПК"))
+    _unlock_log(f"user server: agent ok: {result.get('detail')}")
     return str(result.get("detail") or "Экран разблокирован")
 
 
@@ -1128,16 +1155,26 @@ class _AgentHandler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "password_set": bool(password)})
             if path == "/unlock":
                 if not read_unlock_password():
+                    _unlock_log("agent: password not set")
                     return self._send(200, {"ok": False, "error": "Пароль Windows не задан. Задайте его в приложении: вкладка «ПК» → «Пароль Windows»."})
-                if not _windows_locked():
+                locked = _windows_locked()
+                _unlock_log(f"agent: /unlock locked={locked}")
+                if not locked:
                     return self._send(200, {"ok": True, "detail": "ПК не заблокирован — экран уже активен"})
-                cmdline = _self_command("--type-password")
-                _launch_in_console_session(cmdline, "WinSta0\\Winlogon")
-                deadline = time.time() + 12.0
+                try:
+                    cmdline = _self_command("--type-password")
+                    _unlock_log(f"agent: launching helper: {cmdline}")
+                    _launch_in_console_session(cmdline, "WinSta0\\Winlogon")
+                except Exception as exc:
+                    _unlock_log(f"agent: launch failed: {exc}")
+                    return self._send(200, {"ok": False, "error": f"Не удалось запустить ввод пароля: {exc}"})
+                deadline = time.time() + 30.0
                 while time.time() < deadline:
                     time.sleep(0.4)
                     if not _windows_locked():
+                        _unlock_log("agent: unlocked")
                         return self._send(200, {"ok": True, "detail": "Экран разблокирован"})
+                _unlock_log("agent: still locked after 30s")
                 return self._send(200, {"ok": False, "error": "Пароль отправлен, но экран всё ещё заблокирован. Проверьте пароль Windows."})
             if path == "/autologon":
                 return self._send(200, _apply_autologon(bool(body.get("enabled"))))
@@ -1206,10 +1243,14 @@ def run_type_password() -> None:
     """Helper running on the Winlogon desktop: types the saved password and presses Enter."""
     try:
         password = read_unlock_password() or ""
+        _unlock_log(f"helper: started, password present={bool(password)}")
         if password:
             time.sleep(0.4)
             type_password_on_desktop(password)
+        else:
+            _unlock_log("helper: password not available to SYSTEM (DPAPI)")
     except Exception as exc:
+        _unlock_log(f"helper: error: {exc}")
         print(f"[ввод пароля] {exc}", flush=True)
 
 
