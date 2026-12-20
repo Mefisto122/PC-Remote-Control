@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -836,14 +837,81 @@ _MEDIA_KEYS = {"playpause": "playpause", "play": "playpause", "pause": "playpaus
                "prevtrack": "prevtrack", "stop": "stop"}
 
 
-def _smtc_manager():
-    """Returns the Windows System Media Transport Controls session manager or None."""
+class _SmtcWorker(threading.Thread):
+    """Single dedicated thread for all Windows SMTC (WinRT) calls.
+
+    WinRT objects are apartment-bound and must be created, awaited and released on
+    the same COM-initialised thread. Calling them from arbitrary HTTP worker threads
+    crashed the frozen server inside _winrt.pyd (access violation). This worker owns
+    one COM apartment and one asyncio event loop for the whole server lifetime.
+    """
+
+    def __init__(self):
+        super().__init__(name="smtc-worker", daemon=True)
+        self.jobs: "queue.Queue" = queue.Queue(maxsize=16)
+        self.ready = threading.Event()
+
+    def run(self):
+        loop = None
+        try:
+            try:
+                from winrt.runtime import ApartmentType, init_apartment
+                init_apartment(ApartmentType.MULTI_THREADED)
+            except Exception:
+                pass
+            import asyncio
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        except Exception:
+            loop = None
+        self.ready.set()
+        while True:
+            job = self.jobs.get()
+            if job is None:
+                break
+            coro_fn, box = job
+            try:
+                if loop is None:
+                    raise RuntimeError("SMTC event loop unavailable")
+                box["value"] = loop.run_until_complete(coro_fn())
+            except BaseException as exc:  # never let the worker thread die
+                box["error"] = exc
+            finally:
+                box["event"].set()
+        try:
+            if loop is not None:
+                loop.close()
+        except Exception:
+            pass
+
+
+_smtc_worker: _SmtcWorker | None = None
+_smtc_worker_lock = threading.Lock()
+_smtc_busy = threading.Lock()  # serialize SMTC requests
+
+
+def _smtc_call(coro_fn, timeout: float = 3.0):
+    """Runs a coroutine factory on the dedicated SMTC thread; returns (value, error)."""
+    global _smtc_worker
+    if not _smtc_busy.acquire(timeout=timeout):
+        return None, TimeoutError("SMTC занят")
     try:
-        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
-        import asyncio
-        return asyncio.run(Manager.request_async())
-    except Exception:
-        return None
+        with _smtc_worker_lock:
+            if _smtc_worker is None or not _smtc_worker.is_alive():
+                _smtc_worker = _SmtcWorker()
+                _smtc_worker.start()
+                _smtc_worker.ready.wait(2.0)
+            worker = _smtc_worker
+        box = {"event": threading.Event(), "value": None, "error": None}
+        try:
+            worker.jobs.put((coro_fn, box), timeout=0.5)
+        except Exception as exc:
+            return None, exc
+        if not box["event"].wait(timeout):
+            return None, TimeoutError("SMTC не ответил вовремя")
+        return box["value"], box["error"]
+    finally:
+        _smtc_busy.release()
 
 
 def _friendly_app_id(app_id: str) -> str:
@@ -863,53 +931,66 @@ def _friendly_app_id(app_id: str) -> str:
 
 _MEDIA_PLAYERS = ("yandex", "яндекс", "spotify", "aimp", "foobar", "vlc", "musicbee", "winamp",
                   "media player", "itunes", "deezer", "soundcloud", "tidal", "zaycev", "boom")
+_media_cache: dict = {"t": 0.0, "data": None}
+_media_cache_lock = threading.Lock()
+_MEDIA_CACHE_TTL = 1.5
 
 
-def media_info() -> dict:
+def _remember_media(info: dict) -> dict:
+    with _media_cache_lock:
+        _media_cache["t"] = time.monotonic()
+        _media_cache["data"] = dict(info)
+    return info
+
+
+def _smtc_query_coro():
+    async def _query():
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+        manager = await Manager.request_async()
+        session = manager.get_current_session()
+        if session is None:
+            return None
+        props = await session.try_get_media_properties_async()
+        playback = session.get_playback_info()
+        status = getattr(playback.playback_status, "name", str(playback.playback_status)).lower()
+        return {
+            "app_id": str(session.source_app_user_model_id or ""),
+            "title": str(getattr(props, "title", "") or ""),
+            "artist": str(getattr(props, "artist", "") or ""),
+            "album": str(getattr(props, "album_title", "") or ""),
+            "status": status,
+        }
+    return _query()
+
+
+def media_info(use_cache: bool = True) -> dict:
     """Current playback state from Windows SMTC (title/artist/app/status), with a foreground fallback."""
     _require_windows()
+    if use_cache:
+        with _media_cache_lock:
+            cached = _media_cache["data"]
+            if cached is not None and time.monotonic() - _media_cache["t"] < _MEDIA_CACHE_TTL:
+                return dict(cached)
     info = {
         "available": False, "source": "none", "app": "", "app_id": "",
         "title": "", "artist": "", "album": "", "playing": None,
         "detail": "Нет данных о воспроизведении",
     }
     # 1) System Media Transport Controls — real metadata from the active player.
-    try:
-        import asyncio
-
-        async def _query():
-            from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
-            manager = await Manager.request_async()
-            session = manager.get_current_session()
-            if session is None:
-                return None
-            props = await session.try_get_media_properties_async()
-            playback = session.get_playback_info()
-            status = getattr(playback.playback_status, "name", str(playback.playback_status)).lower()
-            return {
-                "app_id": str(session.source_app_user_model_id or ""),
-                "title": str(getattr(props, "title", "") or ""),
-                "artist": str(getattr(props, "artist", "") or ""),
-                "album": str(getattr(props, "album_title", "") or ""),
-                "status": status,
-            }
-
-        data = asyncio.run(_query())
-        if data:
-            app_name = _friendly_app_id(data["app_id"])
-            title = data["title"].strip()
-            artist = data["artist"].strip()
-            playing = True if data["status"] == "playing" else (False if data["status"] in ("paused", "stopped") else None)
-            if title or artist:
-                info.update({
-                    "available": True, "source": "smtc", "app": app_name, "app_id": data["app_id"],
-                    "title": title, "artist": artist, "album": data["album"].strip(), "playing": playing,
-                })
-                parts = [p for p in (title, artist) if p]
-                info["detail"] = " · ".join(parts) + (f" ({app_name})" if app_name else "")
-                return info
-    except Exception:
-        pass
+    data, _error = _smtc_call(_smtc_query_coro)
+    if data:
+        app_name = _friendly_app_id(data["app_id"])
+        title = data["title"].strip()
+        artist = data["artist"].strip()
+        playing = True if data["status"] == "playing" else (False if data["status"] in ("paused", "stopped") else None)
+        if title or artist:
+            info.update({
+                "available": True, "source": "smtc", "app": app_name, "app_id": data["app_id"],
+                "title": title, "artist": artist, "album": data["album"].strip(), "playing": playing,
+            })
+            parts = [p for p in (title, artist) if p]
+            info["detail"] = " · ".join(parts) + (f" ({app_name})" if app_name else "")
+            return _remember_media(info)
     # 2) Fallback: foreground window of a known media player (honest: no track metadata).
     try:
         fg = _foreground_window()
@@ -923,7 +1004,7 @@ def media_info() -> dict:
             })
     except Exception:
         pass
-    return info
+    return _remember_media(info)
 
 
 def media_control(action: str) -> dict:
@@ -933,10 +1014,8 @@ def media_control(action: str) -> dict:
         raise ValueError("Неизвестная медиа-команда")
     labels = {"playpause": "Пауза / воспроизведение", "nexttrack": "Следующий трек",
               "prevtrack": "Предыдущий трек", "stop": "Стоп"}
-    # Prefer the Windows media session so the result can be verified.
-    try:
-        import asyncio
 
+    def _send_coro():
         async def _send():
             from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
             manager = await Manager.request_async()
@@ -952,19 +1031,22 @@ def media_control(action: str) -> dict:
             if key == "stop":
                 return bool(await session.try_stop_async())
             return False
+        return _send()
 
-        if asyncio.run(_send()):
-            time.sleep(0.15)
-            after = media_info()
-            state = "играет" if after.get("playing") else ("на паузе" if after.get("playing") is False else "")
-            detail = labels.get(key, key) + (f": {after.get('title', '')}".rstrip(": ") if after.get("title") else "")
-            return {"ok": True, "detail": detail, "verified": True, "state": state,
-                    "media": after}
-    except Exception:
-        pass
+    # Prefer the Windows media session so the result can be verified.
+    sent, _error = _smtc_call(_send_coro)
+    if sent:
+        time.sleep(0.15)
+        after = media_info(use_cache=False)
+        state = "играет" if after.get("playing") else ("на паузе" if after.get("playing") is False else "")
+        detail = labels.get(key, key) + (f": {after.get('title', '')}".rstrip(": ") if after.get("title") else "")
+        return {"ok": True, "detail": detail, "verified": True, "state": state,
+                "media": after}
     if pyautogui is None:
         raise RuntimeError("pyautogui недоступен")
     pyautogui.press(key)
+    with _media_cache_lock:
+        _media_cache["t"] = 0.0
     return {"ok": True, "detail": labels.get(key, key), "verified": False,
             "note": "Медиа-сессия Windows не найдена, команда отправлена как мультимедиа-клавиша"}
 
