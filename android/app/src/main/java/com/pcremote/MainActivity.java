@@ -212,6 +212,8 @@ public class MainActivity extends Activity {
     private long ttsGeneration = 0;
     private String lastSpokenText = "";
     private String lastVoiceCommandText = "";
+    private final List<String[]> aiHistory = new ArrayList<>();
+    private volatile String lastAiError = "";
     private TextView jarvisAiBadge;
     private TextView jarvisHistoryEmpty;
     private final Jarvis jarvis = new Jarvis();
@@ -808,7 +810,7 @@ public class MainActivity extends Activity {
         aiCard.addView(aiModel);
         aiCard.addView(ui.caption("API-ключ"));
         aiCard.addView(aiKey);
-        TextView aiHelp = ui.caption("Как включить бесплатно: зарегистрируйтесь на openrouter.ai → Keys → Create Key, вставьте ключ сюда, в поле «Модель» укажите модель с пометкой :free, например meta-llama/llama-3.3-70b-instruct:free или google/gemini-2.0-flash-exp:free. Потом можно говорить «спроси …» или просто любую фразу — ИИ ответит голосом.");
+        TextView aiHelp = ui.caption("Как включить бесплатно: зарегистрируйтесь на openrouter.ai → Keys → Create Key, вставьте ключ сюда, в поле «Модель» укажите модель с пометкой :free, например meta-llama/llama-3.3-70b-instruct:free или google/gemini-2.0-flash-exp:free. Если используете Groq (api.groq.com/openai/v1/chat/completions), модель должна существовать в консоли Groq — устаревшее имя модели даёт ошибку HTTP 404. Проверить настройки можно на экране «Голос» кнопкой «Проверить ИИ»: при ошибке показывается точный код и текст от сервера ИИ.");
         aiHelp.setPadding(0, ui.dp(4), 0, ui.dp(8));
         aiCard.addView(aiHelp);
         TextView saveAi = ui.soft("Сохранить настройки ИИ", R.drawable.ic_check);
@@ -2635,6 +2637,8 @@ public class MainActivity extends Activity {
             + "Если пользователь просит открыть программу — используй start_menu с её названием, не отказывайся. "
             + "Если просьба в принципе невыполнима этими командами (например, что-то купить или изменить в самой программе) — честно скажи об этом в kind=chat. "
             + "Если это вопрос или просто разговор — kind=chat, а в value дай короткий дружелюбный ответ по-русски (1–2 предложения). "
+            + "Свободный разговор на любые темы (вопросы, болтовня, советы, объяснения) — это тоже kind=chat: отвечай по существу, живо и по-русски, 1–3 предложения. "
+            + "Если сомневаешься в формате JSON — просто напиши обычный текст ответа без JSON, приложение поймёт его как kind=chat. "
             + "Говори кратко, уверенно и с лёгкой вежливой иронией, как личный дворецкий Джарвис: обращайся «сэр», на похвалу отвечай «Всегда к вашим услугам, сэр».";
 
     private boolean aiHasConfig() {
@@ -3024,23 +3028,79 @@ public class MainActivity extends Activity {
         if (fromVoice) speakReply("ИИ-помощник не настроен. Открой настройки и добавь ключ.");
     }
 
+    /** Sends a tiny test request to the AI provider and shows the exact result or error. */
+    private void testAi() {
+        if (!aiHasConfig()) {
+            if (voiceResultView != null) {
+                voiceResultView.setText("ИИ-помощник не настроен: откройте ⋮ → Настройки → ИИ-помощник и укажите адрес API, модель и ключ.");
+                voiceResultView.setTextColor(ui.warning());
+            }
+            setJarvisState("ИИ не настроен", ui.warning());
+            return;
+        }
+        if (!prefs.getBoolean("ai_enabled", true)) {
+            if (voiceResultView != null) {
+                voiceResultView.setText("ИИ-агент выключен — включите переключатель «ИИ-агент» ниже и повторите проверку.");
+                voiceResultView.setTextColor(ui.warning());
+            }
+            setJarvisState("ИИ выключен", ui.warning());
+            return;
+        }
+        if (voiceResultView != null) {
+            voiceResultView.setText("Проверяю ИИ-помощника…");
+            voiceResultView.setTextColor(ui.muted());
+        }
+        setJarvisState("Думаю…", ui.accent());
+        askAi("Привет! Ответь одной короткой фразой: связь с ИИ работает.", false, false);
+    }
+
     private void askAi(final String phrase, final boolean fromVoice) {
         askAi(phrase, fromVoice, false);
+    }
+
+    private void clearAiHistory() {
+        synchronized (aiHistory) { aiHistory.clear(); }
+    }
+
+    private void rememberAiTurn(String userText, String assistantText) {
+        synchronized (aiHistory) {
+            aiHistory.add(new String[]{"user", userText == null ? "" : userText});
+            String answer = assistantText == null ? "" : assistantText.trim();
+            if (answer.length() > 600) answer = answer.substring(0, 600);
+            aiHistory.add(new String[]{"assistant", answer});
+            while (aiHistory.size() > 10) aiHistory.remove(0);
+        }
+    }
+
+    private static String stripMarkdownFences(String text) {
+        String t = text == null ? "" : text.trim();
+        if (t.startsWith("```")) {
+            int nl = t.indexOf('\n');
+            if (nl > 0) t = t.substring(nl + 1);
+            int end = t.lastIndexOf("```");
+            if (end >= 0) t = t.substring(0, end);
+        }
+        return t.trim();
     }
 
     private void askAi(final String phrase, final boolean fromVoice, final boolean fallbackToRules) {
         final String url = prefs.getString("ai_url", "");
         final String key = prefs.getString("ai_key", "");
         final String model = prefs.getString("ai_model", "");
+        final List<String[]> historySnapshot;
+        synchronized (aiHistory) { historySnapshot = new ArrayList<>(aiHistory); }
         try {
             io.execute(() -> {
                 try {
                     JSONObject body = new JSONObject();
                     body.put("model", model);
-                    body.put("temperature", 0);
+                    body.put("temperature", 0.3);
                     body.put("max_tokens", 800);
                     JSONArray messages = new JSONArray();
                     messages.put(new JSONObject().put("role", "system").put("content", AI_SYSTEM_PROMPT));
+                    for (String[] turn : historySnapshot) {
+                        messages.put(new JSONObject().put("role", turn[0]).put("content", turn[1]));
+                    }
                     messages.put(new JSONObject().put("role", "user").put("content", phrase));
                     body.put("messages", messages);
                     byte[] payload = body.toString().getBytes("UTF-8");
@@ -3066,35 +3126,68 @@ public class MainActivity extends Activity {
                     connection.disconnect();
                     String response = new String(buffer.toByteArray(), "UTF-8");
                     if (code < 200 || code >= 300) {
-                        throw new java.io.IOException("ИИ: HTTP " + code + (response.length() > 0 ? " " + response.substring(0, Math.min(120, response.length())) : ""));
+                        throw new java.io.IOException("ИИ: HTTP " + code + (response.length() > 0 ? " " + response.substring(0, Math.min(160, response.length())) : ""));
                     }
                     JSONObject json = new JSONObject(response);
-                    String content = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "");
+                    String content = stripMarkdownFences(json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", ""));
+                    if (content.isEmpty()) throw new java.io.IOException("ИИ вернул пустой ответ");
+                    lastAiError = "";
+                    JSONObject obj = null;
                     int start = content.indexOf('{');
                     int end = content.lastIndexOf('}');
-                    if (start < 0 || end <= start) throw new java.io.IOException("ИИ вернул непонятный ответ");
-                    JSONObject obj = new JSONObject(content.substring(start, end + 1));
-                    final Jarvis.Plan aiPlan = Jarvis.planFromAi(obj);
-                    if (aiPlan != null) {
-                        postUi(() -> executeJarvisPlan(aiPlan, fromVoice, phrase, false));
+                    if (start >= 0 && end > start) {
+                        try { obj = new JSONObject(content.substring(start, end + 1)); } catch (Exception ignored) { obj = null; }
+                    }
+                    if (obj != null && (obj.has("steps") || obj.has("kind"))) {
+                        rememberAiTurn(phrase, content);
+                        final Jarvis.Plan aiPlan = Jarvis.planFromAi(obj);
+                        if (aiPlan != null) {
+                            postUi(() -> executeJarvisPlan(aiPlan, fromVoice, phrase, false));
+                        } else {
+                            final VoiceCommands.Command cmd = normalizeAiCommand(obj);
+                            postUi(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
+                        }
                     } else {
-                        final VoiceCommands.Command cmd = normalizeAiCommand(obj);
-                        postUi(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
+                        // Free-form dialogue: the model answered with plain text (or {"reply": ...}).
+                        String reply = content;
+                        if (obj != null) {
+                            String r = obj.optString("reply", obj.optString("value", obj.optString("chat", ""))).trim();
+                            if (!r.isEmpty()) reply = r;
+                        }
+                        final String plainReply = reply;
+                        rememberAiTurn(phrase, plainReply);
+                        postUi(() -> {
+                            if (voiceResultView != null) {
+                                voiceResultView.setText(plainReply);
+                                voiceResultView.setTextColor(ui.text());
+                            }
+                            setJarvisState("Готов", ui.success());
+                            if (fromVoice) speakReply(plainReply);
+                        });
                     }
                 } catch (Throwable e) {
+                    final String msg = ApiClient.friendlyError(e);
+                    lastAiError = msg;
+                    reportClientLog("AI_ERR " + msg);
                     if (fallbackToRules) {
                         // The planner must never crash the background thread: any failure becomes a plan.
                         final Jarvis.Plan rulePlan = parseSafely(phrase);
+                        if (rulePlan.steps.isEmpty() && rulePlan.clarification.isEmpty()) {
+                            String reply = rulePlan.reply == null ? "" : rulePlan.reply;
+                            if (reply.isEmpty() || reply.contains("Не понял")) {
+                                rulePlan.reply = "ИИ-помощник недоступен: " + msg + ". Проверьте адрес API, модель и ключ в Настройках → ИИ-помощник.";
+                            }
+                        }
                         postUi(() -> executeJarvisPlan(rulePlan, fromVoice, phrase, false));
                         return;
                     }
-                    final String msg = ApiClient.friendlyError(e);
                     postUi(() -> {
                         if (voiceResultView != null) {
                             voiceResultView.setText("ИИ-помощник недоступен: " + msg);
                             voiceResultView.setTextColor(ui.danger());
                         }
-                        if (fromVoice) speakReply("Не понял команду, и искусственный интеллект не ответил");
+                        setJarvisState("Ошибка ИИ", ui.danger());
+                        if (fromVoice) speakReply("ИИ-помощник недоступен. " + msg);
                     });
                 }
             });
@@ -3487,6 +3580,22 @@ public class MainActivity extends Activity {
                     }
                     Toast.makeText(this, value ? "ИИ-агент включён" : "ИИ-агент выключен — работают встроенные команды", Toast.LENGTH_SHORT).show();
                 });
+        opts.addView(ui.divider());
+        LinearLayout aiRow = ui.row();
+        TextView testAiBtn = ui.soft("Проверить ИИ", R.drawable.ic_bolt);
+        testAiBtn.setOnClickListener(v -> testAi());
+        ui.addWeighted(aiRow, testAiBtn, 1f);
+        TextView resetAiBtn = ui.secondary("Сбросить диалог", R.drawable.ic_refresh);
+        resetAiBtn.setOnClickListener(v -> {
+            clearAiHistory();
+            if (voiceResultView != null) {
+                voiceResultView.setText("Контекст диалога очищен.");
+                voiceResultView.setTextColor(ui.muted());
+            }
+            Toast.makeText(this, "Контекст диалога очищен", Toast.LENGTH_SHORT).show();
+        });
+        ui.addWeighted(aiRow, resetAiBtn, 1f);
+        opts.addView(aiRow);
         contentBox.addView(opts);
 
         contentBox.addView(ui.section("Примеры — нажмите, чтобы выполнить"));
@@ -3516,7 +3625,8 @@ public class MainActivity extends Activity {
                 + "• Файлы: «открой папку загрузки», «найди файл отчёт», «создай папку Проекты в документах»\n"
                 + "• Питание: «заблокируй компьютер», «спящий режим», «перезагрузи компьютер», «выключи компьютер» — опасные действия требуют «подтверждаю»\n"
                 + "• Прочее: «сделай скриншот», «который час», «статус», «напиши привет мир», «нажми энтер», «клик»\n"
-                + "• С ИИ-агентом фраза уходит в нейросеть (свободная речь); если ИИ недоступен — срабатывает встроенный планировщик.", 13, ui.muted()));
+                + "• Свободный разговор: с включённым ИИ-агентом можно говорить на любые темы — «расскажи анекдот», «что такое чёрная дыра», «как дела?». Приложение помнит последние реплики диалога (кнопка «Сбросить диалог» очищает контекст).\n"
+                + "• Если ИИ не отвечает, приложение покажет точную причину (не настроен / HTTP 401 — неверный ключ / HTTP 404 — модели нет и т. п.) — нажмите «Проверить ИИ».", 13, ui.muted()));
         contentBox.addView(help);
 
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
