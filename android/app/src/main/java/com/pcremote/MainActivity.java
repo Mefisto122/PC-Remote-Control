@@ -3270,6 +3270,90 @@ public class MainActivity extends Activity {
         return directHttpPost(target, key, payload == null ? new byte[0] : payload.toString().getBytes("UTF-8"));
     }
 
+    private static int parseHttpCode(String s) {
+        try { return Integer.parseInt(s); } catch (Exception e) { return 0; }
+    }
+
+    /** True when the provider rejected the request because of the model itself (blocked / not found). */
+    static boolean isModelUnavailable(int code, String response) {
+        if (code == 404) return true;
+        if (code != 403) return false;
+        String low = response == null ? "" : response.toLowerCase(Locale.ROOT);
+        return low.contains("blocked") || low.contains("model") || low.contains("permission")
+                || low.contains("access") || low.contains("not enabled") || low.contains("not available");
+    }
+
+    /** Filters out non-chat models (speech, TTS, guards, embeddings) from a provider model list. */
+    static boolean isChatModelId(String id) {
+        String low = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        String[] bad = {"whisper", "orpheus", "tts", "prompt-guard", "safeguard", "guard", "embed",
+                "rerank", "playai", "speech", "audio", "transcribe", "moderation", "dall-e", "image", "vision"};
+        for (String b : bad) if (low.contains(b)) return false;
+        return true;
+    }
+
+    static int chatModelRank(String id) {
+        String low = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        if (low.contains(":free")) return 0;
+        if (low.contains("gpt-oss-20b")) return 1;
+        if (low.contains("gpt-oss-120b")) return 2;
+        if (low.contains("qwen")) return 3;
+        if (low.contains("llama-3.3") || low.contains("llama-4")) return 4;
+        if (low.contains("llama-3.1") || low.contains("llama-3.2")) return 5;
+        if (low.contains("gpt-oss")) return 6;
+        if (low.contains("llama")) return 7;
+        return 8;
+    }
+
+    /**
+     * Called when the selected model is blocked or missing at the provider: fetches the
+     * provider's model list and tries alternative chat models until one answers.
+     * Returns {code, body, model} for the working model (and saves it to settings), or null.
+     */
+    private String[] tryFallbackModels(String url, String key, String failedModel, JSONObject body) {
+        try {
+            String base = url;
+            if (base.endsWith("/chat/completions")) base = base.substring(0, base.length() - "/chat/completions".length());
+            while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+            String[] res = aiHttp("GET", base + "/models", key, null);
+            int code = parseHttpCode(res[0]);
+            if (code < 200 || code >= 300) return null;
+            JSONArray data = new JSONObject(res[1]).optJSONArray("data");
+            if (data == null) return null;
+            List<String> ids = new ArrayList<>();
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject o = data.optJSONObject(i);
+                if (o == null) continue;
+                String id = o.optString("id", "");
+                if (id.isEmpty() || id.equals(failedModel) || !isChatModelId(id) || ids.contains(id)) continue;
+                ids.add(id);
+            }
+            if (ids.isEmpty()) return null;
+            java.util.Collections.sort(ids, (a, b) -> {
+                int ra = chatModelRank(a), rb = chatModelRank(b);
+                if (ra != rb) return Integer.compare(ra, rb);
+                return a.compareTo(b);
+            });
+            int attempts = Math.min(3, ids.size());
+            for (int i = 0; i < attempts; i++) {
+                String candidate = ids.get(i);
+                try {
+                    body.put("model", candidate);
+                    String[] r = aiHttp("POST", url, key, body);
+                    int c = parseHttpCode(r[0]);
+                    if (c >= 200 && c < 300) {
+                        prefs.edit().putString("ai_model", candidate).apply();
+                        reportClientLog("AI_FALLBACK " + failedModel + " -> " + candidate);
+                        return new String[]{r[0], r[1], candidate};
+                    }
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable t) {
+            reportClientLog("AI_FALLBACK_ERR " + ApiClient.friendlyError(t));
+        }
+        return null;
+    }
+
     private void askAi(final String phrase, final boolean fromVoice, final boolean fallbackToRules) {
         final String url = prefs.getString("ai_url", "");
         final String key = prefs.getString("ai_key", "");
@@ -3290,13 +3374,26 @@ public class MainActivity extends Activity {
                     }
                     messages.put(new JSONObject().put("role", "user").put("content", phrase));
                     body.put("messages", messages);
-                    byte[] payload = body.toString().getBytes("UTF-8");
                     String[] res = aiHttp("POST", url, key, body);
-                    int code;
-                    try { code = Integer.parseInt(res[0]); } catch (Exception ignored) { code = 0; }
+                    int code = parseHttpCode(res[0]);
                     String response = res[1];
+                    String usedModel = model;
+                    if ((code == 403 || code == 404) && isModelUnavailable(code, response)) {
+                        String[] alt = tryFallbackModels(url, key, model, body);
+                        if (alt != null) {
+                            res = new String[]{alt[0], alt[1]};
+                            code = parseHttpCode(alt[0]);
+                            response = alt[1];
+                            usedModel = alt[2];
+                            if (code >= 200 && code < 300) {
+                                final String picked = usedModel;
+                                final String blocked = model;
+                                postUi(() -> Toast.makeText(this, "Модель " + blocked + " недоступна — автоматически выбрана " + picked, Toast.LENGTH_LONG).show());
+                            }
+                        }
+                    }
                     if (code < 200 || code >= 300) {
-                        throw new java.io.IOException("ИИ: " + describeAiHttpError(code, response, url, model));
+                        throw new java.io.IOException("ИИ: " + describeAiHttpError(code, response, url, usedModel));
                     }
                     JSONObject json = new JSONObject(response);
                     String content = stripMarkdownFences(json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", ""));
