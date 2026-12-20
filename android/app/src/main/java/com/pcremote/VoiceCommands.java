@@ -48,6 +48,20 @@ public class VoiceCommands {
         return text.replaceAll("\\s+", " ").trim();
     }
 
+    /** Extracts the song / artist / album name from a music request; empty when it is generic. */
+    private static String songQuery(String t) {
+        String s = t;
+        s = s.replaceAll("^(включи|поставь|запусти|открой|поиграй|воспроизведи)\\s+", "");
+        s = s.replaceAll("\\b(мне|пожалуйста|на компьютере|на пк|в компьютере|на компе)\\b", " ");
+        s = s.replaceAll("\\b(в|из)\\s+яндекс\\s+музык[а-я]*", " ");
+        s = s.replaceAll("\\bяндекс\\s+музык[а-я]*", " ");
+        s = s.replaceAll("\\byandex\\s+music\\b", " ");
+        s = s.replaceAll("\\b(песню|песни|трек|треки|композицию|музыку|исполнителя|группу|альбом)\\b", " ");
+        s = s.replaceAll("\\b(любую|любой|какую нибудь|какой нибудь|что нибудь|что то|нибудь|рандомную|случайную)\\b", " ");
+        s = s.replaceAll("\\s+", " ").trim();
+        return s;
+    }
+
     private static Command action(String action, String label, boolean dangerous) {
         return new Command("action", action, label, dangerous, 1);
     }
@@ -149,8 +163,14 @@ public class VoiceCommands {
         }
 
         // Allow-listed apps and web search ("Jarvis"-style requests)
+        boolean turnOff = t.contains("выключ") || t.contains("отключ") || t.contains("закрой")
+                || t.contains("закрыть") || t.contains("останов");
+        boolean saysOn = !turnOff && (t.contains("включи") || t.contains("поставь")
+                || t.contains("запусти") || t.contains("открой"));
+        boolean volumeWord = t.contains("громч") || t.contains("тише") || t.contains("громкост")
+                || t.contains("звук") || t.contains("пауз");
         Matcher ytMatcher = Pattern.compile("(?:на\\s+)?(?:ютубе|ютуб|youtube)\\s+(.+)$").matcher(t);
-        if (ytMatcher.find() && (t.contains("найди") || t.contains("включи") || t.contains("поставь")
+        if (ytMatcher.find() && (t.contains("найди") || saysOn
                 || t.contains("поищи") || t.contains("покажи") || t.contains("поиск"))) {
             String q = ytMatcher.group(1).replaceFirst("^(песню|видео|клип|трек|музыку|канал)\\s+", "").trim();
             if (!q.isEmpty()) return new Command("app", "youtube_search", "Найти на YouTube: " + q, false, 1, q);
@@ -160,17 +180,46 @@ public class VoiceCommands {
             String q = searchMatcher.group(1).trim();
             if (!q.isEmpty()) return new Command("app", "web_search", "Найти в интернете: " + q, false, 1, q);
         }
-        if (t.contains("яндекс музыка") || t.contains("яндекс музык") || t.contains("yandex music")
-                || ((t.contains("включи") || t.contains("поставь") || t.contains("запусти") || t.contains("открой")) && t.contains("музык"))) {
+
+        // Music: closing, launching, playing and searching in Yandex Music
+        boolean yandexMention = t.contains("яндекс музыка") || t.contains("яндекс музык") || t.contains("yandex music");
+        if (turnOff && yandexMention) {
+            return new Command("app_close", "yandex_music", "Закрыть Яндекс Музыку", false, 1);
+        }
+        if (turnOff && (t.contains("телеграм") || t.contains("telegram"))) {
+            return new Command("app_close", "telegram", "Закрыть Telegram", false, 1);
+        }
+        if (turnOff && (t.contains("ютуб") || t.contains("браузер"))) {
+            return key("alt+f4", "Закрыть окно");
+        }
+        if (!volumeWord && (yandexMention || (saysOn && t.contains("музык")))) {
+            String q = songQuery(t);
+            String rest = t.replaceAll("\\b(в\\s+)?яндекс\\s+музык[а-я]*", " ")
+                    .replaceAll("\\byandex\\s+music\\b", " ");
+            boolean playIntent = rest.matches(".*\\b(песн[а-я]*|трек[а-я]*|композиц[а-я]*|воспроизв[а-я]*|поигра[а-я]*)\\b.*")
+                    || rest.matches(".*\\b(включи|поставь|запусти|открой)\\b.*\\bмузык[а-я]*\\b.*");
+            boolean searchExtra = yandexMention && saysOn && !q.isEmpty();
+            if (playIntent || searchExtra) {
+                if (q.isEmpty()) return new Command("app", "yandex_music_play", "Включить музыку в Яндекс Музыке", false, 1);
+                return new Command("app", "yandex_music_search", "Искать в Яндекс Музыке: " + q, false, 1, q);
+            }
             return new Command("app", "yandex_music", "Включить Яндекс Музыку", false, 1);
         }
-        if ((t.contains("открой") || t.contains("запусти") || t.contains("включи")) && t.contains("ютуб")) {
+        if (!turnOff && !volumeWord) {
+            Matcher songOnly = Pattern.compile("^(?:включи|поставь|запусти|поиграй|воспроизведи)\\s+(?:мне\\s+)?(?:песню|трек|композицию|музыку|исполнителя|группу|альбом)\\b.*").matcher(t);
+            if (songOnly.matches()) {
+                String q = songQuery(t);
+                if (q.isEmpty()) return new Command("app", "yandex_music_play", "Включить музыку в Яндекс Музыке", false, 1);
+                return new Command("app", "yandex_music_search", "Искать в Яндекс Музыке: " + q, false, 1, q);
+            }
+        }
+        if (saysOn && t.contains("ютуб")) {
             return new Command("app", "youtube", "Открыть YouTube", false, 1);
         }
-        if ((t.contains("открой") || t.contains("запусти") || t.contains("включи")) && (t.contains("телеграм") || t.contains("telegram"))) {
+        if (saysOn && (t.contains("телеграм") || t.contains("telegram"))) {
             return new Command("app", "telegram", "Открыть Telegram", false, 1);
         }
-        if ((t.contains("открой") || t.contains("запусти") || t.contains("включи")) && t.contains("браузер")) {
+        if (saysOn && t.contains("браузер")) {
             return new Command("app", "browser", "Открыть браузер", false, 1);
         }
         if ((t.contains("открой") || t.contains("запусти")) && t.contains("калькулятор")) {
@@ -196,7 +245,8 @@ public class VoiceCommands {
         if (t.contains("гиберн")) return action("hibernate", "Гибернация", true);
         if (t.contains("спящ") || t.contains("усып")) return action("sleep", "Спящий режим", true);
         if (t.contains("выключ")) {
-            if (t.contains("звук") || t.contains("музык")) return action("volumemute", "Выключить звук", false);
+            if (t.contains("звук")) return action("volumemute", "Выключить звук", false);
+            if (t.contains("музык")) return key("stop", "Стоп");
             return action("shutdown", "Выключить ПК", true);
         }
         if (t.contains("тишина") || t.contains("без звука") || t.contains("выключи звук") || t.contains("отключи звук")) {
@@ -291,6 +341,8 @@ public class VoiceCommands {
     public static List<String> examples() {
         List<String> list = new ArrayList<>();
         list.add("Включи Яндекс Музыку");
+        list.add("Включи любую песню");
+        list.add("Закрой Яндекс Музыку");
         list.add("Который час");
         list.add("Громче");
         list.add("Тише");

@@ -137,6 +137,7 @@ public class MainActivity extends Activity {
     private TextView connectStatus;
     private LinearLayout contentBox;
     private LinearLayout tabBar;
+    private boolean tabsAnimated = false;
     private int currentTab = 0;
     private ProgressBar progressBar;
     private TextView progressText;
@@ -182,6 +183,8 @@ public class MainActivity extends Activity {
     private ObjectAnimator voicePulse;
     private Switch voiceContinuousSwitch;
     private Switch voiceSpeakSwitch;
+    private Switch aiSwitch;
+    private boolean ttsSpeaking = false;
     private boolean autoRestartVoice = false;
     private boolean updatingSwitches = false;
     private long voiceStartedAt = 0;
@@ -189,7 +192,9 @@ public class MainActivity extends Activity {
     private boolean resumeVoiceAfterDialog = false;
     private final Runnable voiceRestart = new Runnable() {
         @Override public void run() {
-            if (screen == SCREEN_CONTROL && currentTab == 7 && voice != null && !destroyed) startVoice();
+            if (screen != SCREEN_CONTROL || currentTab != 7 || voice == null || destroyed) return;
+            if (ttsSpeaking) { uiHandler.postDelayed(voiceRestart, 350); return; }
+            startVoice();
         }
     };
 
@@ -692,6 +697,7 @@ public class MainActivity extends Activity {
                     .putString("ai_url", aiUrl.getText().toString().trim())
                     .putString("ai_model", aiModel.getText().toString().trim())
                     .putString("ai_key", aiKey.getText().toString().trim())
+                    .putBoolean("ai_enabled", true)
                     .apply();
             Toast.makeText(this, aiConfigured() ? "ИИ-помощник включён" : "ИИ-помощник выключен (нужны адрес, модель и ключ)", Toast.LENGTH_SHORT).show();
         });
@@ -1043,9 +1049,11 @@ public class MainActivity extends Activity {
         if (actionStatusView != null) {
             actionStatusView.setText((ok ? "✓ " : "✗ ") + text);
             actionStatusView.setTextColor(ok ? ui.success() : ui.danger());
+            actionStatusView.setCompoundDrawableTintList(ColorStateList.valueOf(ok ? ui.success() : ui.danger()));
             actionStatusView.animate().cancel();
             actionStatusView.setAlpha(0.35f);
             actionStatusView.animate().alpha(1f).setDuration(220).start();
+            ui.pulse(actionStatusView);
         }
         if (voiceResultView != null) {
             voiceResultView.setText((ok ? "✓ " : "✗ ") + text);
@@ -1154,12 +1162,19 @@ public class MainActivity extends Activity {
         if (profile == null || client == null) { showDevices(); return; }
 
         LinearLayout root = screenRoot();
+        tabsAnimated = false;
         root.addView(topBar(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name,
                 "Проверка связи…", new Runnable() {
                     @Override public void run() { stopMonitor(); flushTyped(); showDevices(); }
                 }, new Runnable() {
                     @Override public void run() { showControlMenu(); }
                 }));
+
+        View accentLine = new View(this);
+        accentLine.setBackground(ui.gradient(ui.accent(), ui.accent2(), 2));
+        LinearLayout.LayoutParams accentLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(3));
+        accentLp.setMargins(0, ui.dp(8), 0, 0);
+        root.addView(accentLine, accentLp);
 
         actionStatusView = ui.text("Готово к работе — нажмите команду", 12.5f, ui.muted());
         actionStatusView.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
@@ -1284,8 +1299,19 @@ public class MainActivity extends Activity {
                     renderTab();
                 }
             });
+            if (!tabsAnimated) {
+                tab.setAlpha(0f);
+                tab.setTranslationY(ui.dp(8));
+                tab.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(30L + i * 24L)
+                        .setDuration(240)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .start();
+            }
             tabBar.addView(tab);
+            if (selected) ui.popIn(tab);
         }
+        tabsAnimated = true;
     }
 
     private void renderTab() {
@@ -1300,6 +1326,7 @@ public class MainActivity extends Activity {
         voiceResultView = null;
         voiceContinuousSwitch = null;
         voiceSpeakSwitch = null;
+        aiSwitch = null;
         pcStateBox = null;
         screensaverSwitch = null;
         keepAwakeSwitch = null;
@@ -1473,6 +1500,11 @@ public class MainActivity extends Activity {
 
     private void startVoice() {
         if (screen != SCREEN_CONTROL || currentTab != 7 || client == null || destroyed) return;
+        if (ttsSpeaking) {
+            // Assistant is still talking — wait until it finishes so the mic does not hear it.
+            if (autoRestartVoice) scheduleVoiceRestart(350);
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             voiceStarting = true;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
@@ -1494,10 +1526,12 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onPartial(String text) {
+                    if (ttsSpeaking) return;
                     if (voicePhraseView != null && text != null && !text.isEmpty()) voicePhraseView.setText("«" + text + "…»");
                 }
 
                 @Override public void onResult(String text, List<String> alternatives) {
+                    if (ttsSpeaking) return;
                     voiceFastFailures = 0;
                     if (text == null || text.trim().isEmpty()) {
                         scheduleVoiceRestart();
@@ -1513,6 +1547,7 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onError(String message, boolean recoverable) {
+                    if (ttsSpeaking) return;
                     long elapsed = voiceStartedAt > 0 ? SystemClock.elapsedRealtime() - voiceStartedAt : 99999;
                     boolean quietError = message == null || message.isEmpty();
                     boolean fastFailure = elapsed < 1300 && (quietError || message.startsWith("Не расслышала"));
@@ -1553,6 +1588,7 @@ public class MainActivity extends Activity {
     private void scheduleVoiceRestart(long delayMs) {
         uiHandler.removeCallbacks(voiceRestart);
         if (autoRestartVoice && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+            if (ttsSpeaking) delayMs = Math.max(delayMs, 500);
             uiHandler.postDelayed(voiceRestart, delayMs);
         }
     }
@@ -1704,18 +1740,47 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             try { tts = new TextToSpeech(this, listener); } catch (Exception ignored) { }
         }
+        if (tts != null) {
+            try {
+                tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                    @Override public void onStart(String utteranceId) { }
+                    @Override public void onDone(String utteranceId) { onTtsFinished(); }
+                    @Override public void onError(String utteranceId) { onTtsFinished(); }
+                    @Override public void onError(String utteranceId, int errorCode) { onTtsFinished(); }
+                });
+            } catch (Exception ignored) { }
+        }
+    }
+
+    /** The assistant finished talking: let the microphone listen again. */
+    private void onTtsFinished() {
+        uiHandler.post(() -> {
+            ttsSpeaking = false;
+            if (autoRestartVoice && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
+                scheduleVoiceRestart(400);
+            }
+        });
     }
 
     private void speakReply(String text) {
         if (text == null || text.isEmpty()) return;
         if (!prefs.getBoolean("voice_speak", true)) return;
         String toSay = text.endsWith(".") || text.endsWith("!") || text.endsWith("?") ? text : text + ".";
+        // Never listen to our own voice: stop the microphone before speaking.
+        if (voice != null && voiceListening) {
+            try { voice.stop(); } catch (Exception ignored) { }
+        }
         if (tts == null) initTts();
         if (!ttsReady) {
             pendingSpeech = toSay;
             return;
         }
-        try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
+        ttsSpeaking = true;
+        try {
+            tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote");
+        } catch (Exception e) {
+            ttsSpeaking = false;
+        }
     }
 
     private static final String AI_SYSTEM_PROMPT =
@@ -1726,39 +1791,40 @@ public class MainActivity extends Activity {
             + "action — value одно из: click, doubleclick, rightclick, middleclick, scrollup, scrolldown, volumeup, volumedown, volumemute, playpause, nexttrack, prevtrack, stop, lock, unlock, sleep, hibernate, shutdown, restart, cancel_shutdown, screensaver_off, screensaver_on, keep_awake_on, keep_awake_off; "
             + "key — value клавиша или сочетание: enter, esc, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1..f12, ctrl+c, ctrl+v, ctrl+x, ctrl+z, ctrl+s, ctrl+a, alt+tab, alt+f4, win+d, win+e, ctrl+shift+esc; "
             + "type — value текст, который надо напечатать на компьютере; "
-            + "app — value одно из: yandex_music, telegram, browser, youtube, youtube_search, web_search, calculator, notepad, settings; query — поисковый запрос для youtube_search или web_search; "
+            + "app — value одно из: yandex_music, yandex_music_play, yandex_music_search, telegram, browser, youtube, youtube_search, web_search, calculator, notepad, settings; query — поисковый запрос для youtube_search, web_search или yandex_music_search (название песни или исполнителя); "
+            + "app_close — value yandex_music или telegram, чтобы закрыть приложение; "
             + "status — показать состояние ПК; clip_get — получить буфер обмена ПК; clip_send — отправить буфер обмена телефона на ПК; "
             + "say — value текст, который помощник произнесёт вслух; chat — value короткий дружелюбный ответ пользователю. "
             + "label — короткое описание действия на русском. dangerous=true только для shutdown, restart, sleep, hibernate. "
             + "repeat — сколько раз повторить действие (1..10, например «громче на пять» → volumeup, repeat 5). "
-            + "Если просят открыть приложение, которого нет в списке app, верни kind=chat с извинением. Если это просто разговор — kind=chat с коротким ответом.";
+            + "Примеры: «включи любую песню в яндекс музыке» → app, yandex_music_play; «включи песню кино» → app, yandex_music_search, query «кино»; «выключи/закрой яндекс музыку» → app_close, yandex_music; «открой ютуб» → app, youtube. "
+            + "Если просят открыть приложение, которого нет в списке app, верни kind=chat с извинением. "
+            + "Если это вопрос или просто разговор — kind=chat, а в value дай короткий дружелюбный ответ по-русски (1–2 предложения).";
 
-    private boolean aiConfigured() {
+    private boolean aiHasConfig() {
         return !prefs.getString("ai_key", "").isEmpty()
                 && !prefs.getString("ai_url", "").isEmpty()
                 && !prefs.getString("ai_model", "").isEmpty();
     }
 
+    private boolean aiConfigured() {
+        return aiHasConfig() && prefs.getBoolean("ai_enabled", true);
+    }
+
     private void handleVoiceCommand(final String text, final boolean fromVoice) {
-        VoiceCommands.Command cmd = VoiceCommands.parse(text);
-        if ("ai".equals(cmd.kind)) {
-            if (aiConfigured()) {
-                if (voiceResultView != null) {
-                    voiceResultView.setText("«" + text + "» → спрашиваю ИИ…");
-                    voiceResultView.setTextColor(ui.muted());
-                }
-                askAi(cmd.value, fromVoice);
-            } else {
-                showAiNotConfigured(fromVoice);
-            }
-            return;
-        }
-        if ("unknown".equals(cmd.kind) && aiConfigured()) {
+        // AI-first: when an AI assistant is configured, every phrase goes to it;
+        // the built-in parser stays as an instant fallback when AI is off or unreachable.
+        if (aiConfigured()) {
             if (voiceResultView != null) {
-                voiceResultView.setText("«" + text + "» → спрашиваю ИИ…");
+                voiceResultView.setText("«" + text + "» → думаю…");
                 voiceResultView.setTextColor(ui.muted());
             }
-            askAi(text, fromVoice);
+            askAi(text, fromVoice, true);
+            return;
+        }
+        VoiceCommands.Command cmd = VoiceCommands.parse(text);
+        if ("ai".equals(cmd.kind)) {
+            showAiNotConfigured(fromVoice);
             return;
         }
         dispatchVoiceCommand(cmd, fromVoice, text);
@@ -1774,6 +1840,10 @@ public class MainActivity extends Activity {
     }
 
     private void askAi(final String phrase, final boolean fromVoice) {
+        askAi(phrase, fromVoice, false);
+    }
+
+    private void askAi(final String phrase, final boolean fromVoice, final boolean fallbackToRules) {
         final String url = prefs.getString("ai_url", "");
         final String key = prefs.getString("ai_key", "");
         final String model = prefs.getString("ai_model", "");
@@ -1790,8 +1860,8 @@ public class MainActivity extends Activity {
                 byte[] payload = body.toString().getBytes("UTF-8");
                 java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
                 connection.setRequestMethod("POST");
-                connection.setConnectTimeout(8000);
-                connection.setReadTimeout(25000);
+                connection.setConnectTimeout(6000);
+                connection.setReadTimeout(18000);
                 connection.setDoOutput(true);
                 connection.setRequestProperty("Content-Type", "application/json");
                 connection.setRequestProperty("Authorization", "Bearer " + key);
@@ -1827,6 +1897,14 @@ public class MainActivity extends Activity {
                         obj.optString("query", ""));
                 uiHandler.post(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
             } catch (Exception e) {
+                if (fallbackToRules) {
+                    final VoiceCommands.Command ruleCmd = VoiceCommands.parse(phrase);
+                    uiHandler.post(() -> {
+                        if (destroyed) return;
+                        dispatchVoiceCommand(ruleCmd, fromVoice, phrase);
+                    });
+                    return;
+                }
                 final String msg = ApiClient.friendlyError(e);
                 uiHandler.post(() -> {
                     if (voiceResultView != null) {
@@ -1890,6 +1968,10 @@ public class MainActivity extends Activity {
                 speakNextResult = fromVoice;
                 openApp(cmd.value, cmd.label, cmd.query);
                 break;
+            case "app_close":
+                speakNextResult = fromVoice;
+                closeApp(cmd.value, cmd.label);
+                break;
             case "say":
                 if (voiceResultView != null) {
                     voiceResultView.setText("Говорю: " + cmd.value);
@@ -1929,7 +2011,7 @@ public class MainActivity extends Activity {
                 }
                 break;
             default:
-                String hint = "Не поняла команду. Попробуйте: «включи Яндекс Музыку», «громче», «пауза», «заблокируй компьютер», «сверни все окна», «напиши привет».";
+                String hint = "Не поняла команду. Попробуйте: «включи Яндекс Музыку», «включи любую песню», «закрой Яндекс Музыку», «громче», «пауза», «заблокируй компьютер», «сверни все окна», «напиши привет».";
                 if (voiceResultView != null) {
                     voiceResultView.setText("«" + sourceText + "» → " + hint);
                     voiceResultView.setTextColor(ui.warning());
@@ -1949,6 +2031,18 @@ public class MainActivity extends Activity {
             try {
                 JSONObject body = new JSONObject().put("app", appId);
                 if (query != null && !query.isEmpty()) body.put("query", query);
+                JSONObject result = callPost("/api/open", body);
+                reportOk(label, result == null ? "" : result.optString("detail", ""));
+            } catch (Exception e) {
+                reportError(label, e);
+            }
+        });
+    }
+
+    private void closeApp(final String appId, final String label) {
+        io.execute(() -> {
+            try {
+                JSONObject body = new JSONObject().put("app", appId).put("close", true);
                 JSONObject result = callPost("/api/open", body);
                 reportOk(label, result == null ? "" : result.optString("detail", ""));
             } catch (Exception e) {
@@ -2064,6 +2158,24 @@ public class MainActivity extends Activity {
         opts.addView(div, dlp);
         voiceSpeakSwitch = addSwitchRow(opts, "Голосовые ответы",
                 "Озвучивать результат команды", prefs.getBoolean("voice_speak", true), value -> prefs.edit().putBoolean("voice_speak", value).apply());
+        View div2 = new View(this);
+        div2.setBackgroundColor(ui.border());
+        LinearLayout.LayoutParams d2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
+        d2lp.setMargins(0, ui.dp(6), 0, ui.dp(6));
+        opts.addView(div2, d2lp);
+        aiSwitch = addSwitchRow(opts, "ИИ-агент",
+                aiHasConfig() ? "Каждая фраза идёт в нейросеть — свободная речь и ответы голосом"
+                        : "Сначала укажите адрес, модель и ключ: ⋮ → Настройки → ИИ-помощник",
+                aiHasConfig() && prefs.getBoolean("ai_enabled", true), value -> {
+                    if (value && !aiHasConfig()) {
+                        prefs.edit().putBoolean("ai_enabled", false).apply();
+                        if (aiSwitch != null) aiSwitch.setChecked(false);
+                        Toast.makeText(this, "ИИ не настроен: ⋮ → Настройки → ИИ-помощник (нужны адрес, модель и ключ)", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    prefs.edit().putBoolean("ai_enabled", value).apply();
+                    Toast.makeText(this, value ? "ИИ-агент включён" : "ИИ-агент выключен — работают встроенные команды", Toast.LENGTH_SHORT).show();
+                });
         contentBox.addView(opts);
 
         contentBox.addView(ui.section("Примеры — нажмите, чтобы выполнить"));
@@ -2085,7 +2197,7 @@ public class MainActivity extends Activity {
 
         contentBox.addView(ui.section("Что можно сказать"));
         LinearLayout help = ui.card();
-        help.addView(ui.text("• Приложения: «включи Яндекс Музыку», «включи музыку», «открой Telegram», «открой калькулятор», «открой блокнот», «открой браузер», «открой ютуб», «параметры Windows»\n"
+        help.addView(ui.text("• Приложения: «включи Яндекс Музыку», «включи любую песню», «включи песню кино», «закрой Яндекс Музыку», «открой Telegram», «открой калькулятор», «открой блокнот», «открой браузер», «открой ютуб», «параметры Windows»\n"
                 + "• Поиск: «найди в ютубе музыка для тренировки», «загугли погода на завтра»\n"
                 + "• Помощник: «который час», «скажи доброе утро», «привет», «спасибо», «как тебя зовут»\n"
                 + "• Громкость: «громче», «тише на три», «без звука»\n"
@@ -2096,7 +2208,7 @@ public class MainActivity extends Activity {
                 + "• Мышь: «клик», «правый клик», «двойной клик», «прокрути вниз»\n"
                 + "• Буфер: «скопируй с пк», «отправь буфер на пк»\n"
                 + "• Прочее: «статус», «открой экран», «открой клавиатуру», «открой файлы»\n"
-                + "• Если команда не распознана, а в «Настройках» указан ИИ-помощник (адрес API, модель, ключ) — фраза уйдёт в нейросеть, и она вернёт команду или ответ голосом.", 13, ui.muted()));
+                + "• Если в «Настройках» указан ИИ-помощник (адрес API, модель, ключ), то каждая фраза сначала уходит в нейросеть — она понимает свободную речь и сама выбирает команду или отвечает голосом. Если ИИ недоступен, срабатывает встроенный разбор команд.", 13, ui.muted()));
         contentBox.addView(help);
 
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
@@ -3187,6 +3299,7 @@ public class MainActivity extends Activity {
         if (statusView != null) {
             statusView.setText((ok ? "● " : "○ ") + message);
             statusView.setTextColor(ok ? ui.success() : ui.danger());
+            ui.pulse(statusView);
         }
     }
 

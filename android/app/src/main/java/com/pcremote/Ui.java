@@ -190,12 +190,54 @@ public class Ui {
     // Motion
     // ------------------------------------------------------------------
 
-    /** Smooth fade + slide-up entrance for a whole screen or tab content. */
+    /** Smooth fade + slide-up entrance; children of a container come in one after another. */
     public void animateIn(View view) {
         view.animate().cancel();
         view.setAlpha(0f);
         view.setTranslationY(dp(14));
         view.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            int count = Math.min(group.getChildCount(), 14);
+            for (int i = 0; i < count; i++) {
+                View child = group.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE) continue;
+                child.animate().cancel();
+                child.setAlpha(0f);
+                child.setTranslationY(dp(18));
+                child.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(50L + i * 32L)
+                        .setDuration(300)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .start();
+            }
+        }
+    }
+
+    /** Quick "bump" used to draw attention when a status or result changes. */
+    public void pulse(final View view) {
+        if (view == null) return;
+        view.animate().cancel();
+        view.setScaleX(1f);
+        view.setScaleY(1f);
+        view.animate().scaleX(1.035f).scaleY(1.035f).setDuration(110)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(new Runnable() {
+                    @Override public void run() {
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                                .setInterpolator(new OvershootInterpolator(2f)).start();
+                    }
+                }).start();
+    }
+
+    /** Springy pop-in for a freshly selected tab or chip. */
+    public void popIn(final View view) {
+        if (view == null) return;
+        view.animate().cancel();
+        view.setScaleX(0.86f);
+        view.setScaleY(0.86f);
+        view.animate().scaleX(1f).scaleY(1f).setDuration(260)
+                .setInterpolator(new OvershootInterpolator(2.4f)).start();
     }
 
     /** Subtle press-scale feedback; returns false so the click listener still runs. */

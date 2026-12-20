@@ -73,7 +73,7 @@ except ImportError:  # pragma: no cover
     ImageGrab = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "3.3.4"
+VERSION = "3.3.5"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -1410,6 +1410,22 @@ APP_WHITELIST = {
         ],
         "url": "https://music.yandex.ru",
     },
+    "yandex_music_play": {
+        "title": "Яндекс Музыка",
+        "names": ["яндекс музыка", "yandex music", "yandexmusic"],
+        "paths": [
+            r"%LOCALAPPDATA%\Programs\YandexMusic\Яндекс Музыка.exe",
+            r"%LOCALAPPDATA%\Programs\YandexMusic\Yandex Music.exe",
+            r"%LOCALAPPDATA%\Programs\Yandex Music\Яндекс Музыка.exe",
+            r"%PROGRAMFILES%\YandexMusic\Яндекс Музыка.exe",
+        ],
+        "url": "https://music.yandex.ru",
+        "play": True,
+    },
+    "yandex_music_search": {
+        "title": "Поиск в Яндекс Музыке",
+        "url": "https://music.yandex.ru/search?text={q}",
+    },
     "telegram": {
         "title": "Telegram",
         "names": ["telegram", "телеграм"],
@@ -1444,6 +1460,55 @@ def _start_menu_shortcut(names: list[str]) -> str | None:
     return None
 
 
+def _app_processes(spec: dict) -> list:
+    """Running processes of an allow-listed app (matched by process name)."""
+    if psutil is None:
+        return []
+    needles = [str(n).lower() for n in spec.get("names", []) if n]
+    found = []
+    if not needles:
+        return found
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            pname = (proc.info.get("name") or "").lower()
+        except Exception:
+            continue
+        if any(n in pname for n in needles):
+            found.append(proc)
+    return found
+
+
+def close_app(app: str) -> str:
+    """Close an allow-listed app (graceful taskkill, then terminate)."""
+    _require_windows()
+    key = str(app).lower().strip()
+    spec = APP_WHITELIST.get(key)
+    if spec is None:
+        raise ValueError("app is not allowed")
+    if key == "yandex_music_play":
+        spec = APP_WHITELIST["yandex_music"]
+    title = spec["title"]
+    procs = _app_processes(spec)
+    if not procs:
+        return f"{title} уже закрыта"
+    pids = []
+    for proc in procs:
+        try:
+            pids.append(int(proc.pid))
+            subprocess.run(["taskkill", "/PID", str(proc.pid)], capture_output=True, timeout=5)
+        except Exception:
+            continue
+    time.sleep(0.8)
+    for pid in pids:
+        try:
+            proc = psutil.Process(pid)
+            if proc.is_running():
+                proc.terminate()
+        except Exception:
+            continue
+    return f"Закрываю: {title}"
+
+
 def open_app(app: str, query: str = "") -> str:
     """Launch an app or site from the fixed allow-list (never arbitrary commands)."""
     _require_windows()
@@ -1452,17 +1517,30 @@ def open_app(app: str, query: str = "") -> str:
     if spec is None:
         raise ValueError("app is not allowed")
     title = spec["title"]
+    want_play = bool(spec.get("play"))
+    already_running = bool(_app_processes(spec)) if want_play else False
+    launched = False
     for candidate in spec.get("paths", []):
         path = Path(os.path.expandvars(candidate))
         if path.is_file():
             os.startfile(str(path))  # noqa: S606 - allow-listed path
-            return f"Запускаю: {title}"
-    names = spec.get("names", [])
-    if names:
-        lnk = _start_menu_shortcut(names)
-        if lnk:
-            os.startfile(lnk)  # noqa: S606 - shortcut found by allow-listed name
-            return f"Запускаю: {title}"
+            launched = True
+            break
+    if not launched:
+        names = spec.get("names", [])
+        if names:
+            lnk = _start_menu_shortcut(names)
+            if lnk:
+                os.startfile(lnk)  # noqa: S606 - shortcut found by allow-listed name
+                launched = True
+    if launched:
+        if want_play:
+            if already_running:
+                return f"{title} уже открыта"
+            time.sleep(3.0)
+            perform_action("playpause")
+            return f"Включаю музыку: {title}"
+        return f"Запускаю: {title}"
     if spec.get("exe"):
         subprocess.Popen([spec["exe"]], close_fds=True)
         return f"Запускаю: {title}"
@@ -1809,10 +1887,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = json_body(self)
                 app_id = str(body.get("app", ""))
                 query = str(body.get("query", ""))
+                closing = bool(body.get("close"))
                 try:
-                    detail = open_app(app_id, query)
+                    detail = close_app(app_id) if closing else open_app(app_id, query)
                 except Exception as exc:
-                    note_activity(f"Открыть {app_id}: {exc}", ok=False)
+                    note_activity(f"{'Закрыть' if closing else 'Открыть'} {app_id}: {exc}", ok=False)
                     raise
                 note_activity(detail)
                 return self.send_json(200, {"ok": True, "detail": detail})
