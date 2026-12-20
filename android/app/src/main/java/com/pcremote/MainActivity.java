@@ -94,11 +94,11 @@ public class MainActivity extends Activity {
     private static final int SCREEN_SETTINGS = 5;
     private static final String CHANNEL_ID = "pcremote_status";
 
-    private static final String[] TAB_TITLES = {"Мышь", "Клавиатура", "Медиа", "Питание", "Файлы", "ПК", "Экран", "Голос"};
+    private static final String[] TAB_TITLES = {"Мышь", "Клавиатура", "Медиа", "Питание", "Файлы", "ПК", "Экран", "Голос", "Мониторы", "Сеть"};
     private static final int[] TAB_ICONS = {
             R.drawable.ic_mouse, R.drawable.ic_keyboard, R.drawable.ic_play,
             R.drawable.ic_power, R.drawable.ic_folder, R.drawable.ic_computer, R.drawable.ic_screen,
-            R.drawable.ic_mic
+            R.drawable.ic_mic, R.drawable.ic_monitor, R.drawable.ic_link
     };
     private static final String DEFAULT_CUSTOM = "[{\"label\":\"Alt+Tab\",\"key\":\"alt+tab\"},{\"label\":\"Win+D\",\"key\":\"win+d\"},"
             + "{\"label\":\"Win+E\",\"key\":\"win+e\"},{\"label\":\"Ctrl+Shift+Esc\",\"key\":\"ctrl+shift+esc\"},"
@@ -211,6 +211,17 @@ public class MainActivity extends Activity {
     private Jarvis.Plan pendingPlan;
     private Switch wakeWordSwitch;
     private TextView jarvisLastView;
+    private JarvisCoreView jarvisCore;
+    private TextView mediaTrackView;
+    private TextView mediaVolumeLabel;
+    private TextView netInfoView;
+    private LatencyGraphView latencyGraph;
+    private LinearLayout monitorsBox;
+    private long lastSyncAt = 0;
+    private final List<Integer> latencyHistory = new ArrayList<>();
+    private final List<String> connectionHistory = new ArrayList<>();
+    private int lastCoreState = JarvisCoreView.STATE_IDLE;
+    private int connectionLostCount = 0;
     private final Runnable voiceRestart = new Runnable() {
         @Override public void run() {
             if (screen != SCREEN_CONTROL || currentTab != 7 || voice == null || destroyed) return;
@@ -271,11 +282,13 @@ public class MainActivity extends Activity {
         flushTyped();
         stopScreenStream();
         stopVoice();
+        if (jarvisCore != null) jarvisCore.setRunning(false);
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        if (jarvisCore != null) jarvisCore.setRunning(true);
         if (screen == SCREEN_CONTROL && currentTab == 6 && screenView != null && client != null) startScreenStream();
     }
 
@@ -1472,6 +1485,7 @@ public class MainActivity extends Activity {
 
     private void renderTab() {
         if (contentBox == null) return;
+        if (jarvisCore != null) jarvisCore.setRunning(false);
         stopScreenStream();
         stopVoice();
         stopVoicePulse();
@@ -1491,6 +1505,12 @@ public class MainActivity extends Activity {
         agentStatusView = null;
         waveView = null;
         voiceHistoryBox = null;
+        jarvisCore = null;
+        mediaTrackView = null;
+        mediaVolumeLabel = null;
+        netInfoView = null;
+        latencyGraph = null;
+        monitorsBox = null;
         pcCardName = null;
         pcCardOs = null;
         pcCardBadge = null;
@@ -1523,7 +1543,7 @@ public class MainActivity extends Activity {
             case 4: buildFilesTab(); break;
             case 5: buildPcTab(); break;
             case 6: buildScreenTab(); break;
-            default:
+            case 7:
                 try {
                     buildVoiceTab();
                 } catch (Throwable t) {
@@ -1531,6 +1551,9 @@ public class MainActivity extends Activity {
                     contentBox.addView(ui.text("Не удалось открыть экран голоса: " + t, 13, ui.danger()));
                 }
                 break;
+            case 8: buildMonitorsTab(); break;
+            case 9: buildNetworkTab(); break;
+            default: buildVoiceTab(); break;
         }
         ui.animateIn(contentBox);
     }
@@ -1600,8 +1623,14 @@ public class MainActivity extends Activity {
                 featureTile("Питание", "Сон и выключение", R.drawable.ic_power, ui.warning(), ui.dangerSoft(), () -> openTab(3)),
                 featureTile("Разблокировка", "Вход в Windows", R.drawable.ic_unlock, ui.success(), ui.successSoft(), () -> action("unlock")));
         addFeatureRow(
+                featureTile("Медиа", "Музыка и громкость", R.drawable.ic_play, ui.teal(), ui.tealSoft(), () -> openTab(2)),
+                featureTile("Мониторы", "Окна и экраны", R.drawable.ic_monitor, ui.accent(), ui.accentSoft(), () -> openTab(8)));
+        addFeatureRow(
+                featureTile("Сеть", "Связь и задержка", R.drawable.ic_link, ui.teal(), ui.tealSoft(), () -> openTab(9)),
+                featureTile("Экран ПК", "Трансляция", R.drawable.ic_screen, ui.accent2(), ui.violetSoft(), () -> openTab(6)));
+        addFeatureRow(
                 featureTile("Журнал", "История действий", R.drawable.ic_history, ui.accent2(), ui.violetSoft(), () -> showLogDialog()),
-                featureTile("Ещё", "Медиа, ПК, экран", R.drawable.ic_more, ui.muted(), ui.surface2(), () -> showMoreDialog()));
+                featureTile("Ещё", "ПК, настройки, профиль", R.drawable.ic_more, ui.muted(), ui.surface2(), () -> showMoreDialog()));
 
         contentBox.addView(ui.section("Быстрые действия"));
         LinearLayout quick = ui.card();
@@ -1744,8 +1773,9 @@ public class MainActivity extends Activity {
         if (voice != null) voice.stop();
         voiceListening = false;
         stopVoicePulse();
+        if (!ttsSpeaking) setCoreState(JarvisCoreView.STATE_IDLE);
         if (voiceStateView != null) {
-            voiceStateView.setText("Нажмите на микрофон и скажите команду");
+            voiceStateView.setText("Ожидание команды — скажите «Джарвис»");
             voiceStateView.setTextColor(ui.muted());
         }
         if (voiceMic != null) voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 60));
@@ -1799,6 +1829,7 @@ public class MainActivity extends Activity {
                         voiceStateView.setText(listening ? "Слушаю…" : "Обработка…");
                         voiceStateView.setTextColor(listening ? ui.accent() : ui.muted());
                     }
+                    if (!ttsSpeaking) setCoreState(listening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
                     if (listening) startVoicePulse(); else stopVoicePulse();
                     if (voiceMic != null) {
                         voiceMic.setBackground(ui.gradientRipple(listening ? ui.danger() : ui.accent(), listening ? ui.danger() : ui.accent2(), 60));
@@ -1808,6 +1839,11 @@ public class MainActivity extends Activity {
                 @Override public void onPartial(String text) {
                     if (ttsSpeaking) return;
                     if (voicePhraseView != null && text != null && !text.isEmpty()) voicePhraseView.setText("«" + text + "…»");
+                    if (text != null && !text.trim().isEmpty()) setCoreState(JarvisCoreView.STATE_RECOGNIZING);
+                }
+
+                @Override public void onRms(float rms) {
+                    if (jarvisCore != null && !ttsSpeaking) jarvisCore.setRms(rms);
                 }
 
                 @Override public void onResult(String text, List<String> alternatives) {
@@ -2038,6 +2074,7 @@ public class MainActivity extends Activity {
     private void onTtsFinished() {
         uiHandler.post(() -> {
             ttsSpeaking = false;
+            setCoreState(autoRestartVoice || wakeListening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
             if ((autoRestartVoice || wakeListening) && screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) {
                 scheduleVoiceRestart(400);
             }
@@ -2058,6 +2095,7 @@ public class MainActivity extends Activity {
             return;
         }
         ttsSpeaking = true;
+        setCoreState(JarvisCoreView.STATE_SPEAKING);
         try {
             tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote");
         } catch (Exception e) {
@@ -2259,8 +2297,32 @@ public class MainActivity extends Activity {
         executeJarvisPlan(plan, fromVoice, text, false);
     }
 
+    /** Sets the JARVIS core visual state (thread-safe). */
+    private void setCoreState(final int state) {
+        lastCoreState = state;
+        uiHandler.post(() -> {
+            if (destroyed || jarvisCore == null) return;
+            jarvisCore.setState(state);
+            if (state == JarvisCoreView.STATE_SUCCESS) {
+                uiHandler.postDelayed(() -> {
+                    if (!destroyed && jarvisCore != null && jarvisCore.getState() == JarvisCoreView.STATE_SUCCESS) {
+                        lastCoreState = JarvisCoreView.STATE_IDLE;
+                        jarvisCore.setState(JarvisCoreView.STATE_IDLE);
+                    }
+                }, 2200);
+            }
+        });
+    }
+
     /** Updates the JARVIS state line on the Voice screen. */
     private void setJarvisState(final String state, final int color) {
+        int core = JarvisCoreView.STATE_IDLE;
+        if (state.startsWith("Слушаю")) core = JarvisCoreView.STATE_LISTENING;
+        else if (state.startsWith("Думаю") || state.startsWith("Уточняю") || state.startsWith("Жду")) core = JarvisCoreView.STATE_THINKING;
+        else if (state.startsWith("Выполняю")) core = JarvisCoreView.STATE_EXECUTING;
+        else if (state.startsWith("Готов")) core = JarvisCoreView.STATE_SUCCESS;
+        else if (state.startsWith("Ошибка")) core = JarvisCoreView.STATE_ERROR;
+        if (!ttsSpeaking) setCoreState(core);
         uiHandler.post(() -> {
             if (destroyed || voiceStateView == null) return;
             voiceStateView.setText(state);
@@ -2778,30 +2840,15 @@ public class MainActivity extends Activity {
         LinearLayout micCard = ui.card();
         micCard.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        FrameLayout holder = new FrameLayout(this);
-        LinearLayout.LayoutParams holderLp = new LinearLayout.LayoutParams(ui.dp(190), ui.dp(190));
-        holderLp.setMargins(0, ui.dp(8), 0, ui.dp(2));
-        holder.setLayoutParams(holderLp);
-
-        voiceRing = new View(this);
-        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(ui.dp(128), ui.dp(128), Gravity.CENTER);
-        voiceRing.setLayoutParams(ringLp);
-        voiceRing.setBackground(ui.rounded(ui.accentSoft(), 80));
-        voiceRing.setAlpha(0.55f);
-        holder.addView(voiceRing);
-
-        voiceMic = new ImageView(this);
-        FrameLayout.LayoutParams micLp = new FrameLayout.LayoutParams(ui.dp(104), ui.dp(104), Gravity.CENTER);
-        voiceMic.setLayoutParams(micLp);
-        voiceMic.setImageResource(R.drawable.ic_mic);
-        voiceMic.setImageTintList(ColorStateList.valueOf(Color.WHITE));
-        voiceMic.setPadding(ui.dp(30), ui.dp(30), ui.dp(30), ui.dp(30));
-        voiceMic.setBackground(ui.gradientRipple(ui.accent(), ui.accent2(), 80));
-        voiceMic.setElevation(ui.dp(6));
-        voiceMic.setClickable(true);
-        voiceMic.setOnClickListener(v -> toggleVoice());
-        holder.addView(voiceMic);
-        micCard.addView(holder);
+        jarvisCore = new JarvisCoreView(this);
+        LinearLayout.LayoutParams coreLp = new LinearLayout.LayoutParams(ui.dp(240), ui.dp(240));
+        coreLp.setMargins(0, ui.dp(4), 0, ui.dp(2));
+        jarvisCore.setLayoutParams(coreLp);
+        jarvisCore.setClickable(true);
+        jarvisCore.setOnClickListener(v -> toggleVoice());
+        jarvisCore.setState(lastCoreState);
+        jarvisCore.setRunning(true);
+        micCard.addView(jarvisCore);
 
         waveView = new WaveView(this, ui.accent());
         LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48));
@@ -3143,6 +3190,245 @@ public class MainActivity extends Activity {
         plus5.setOnClickListener(v -> { for (int i = 0; i < 5; i++) key("volumeup"); });
         ui.addWeighted(volume5, plus5, 1f);
         contentBox.addView(volume5);
+
+        contentBox.addView(ui.section("Громкость Windows (точно)"));
+        LinearLayout volCard = ui.card();
+        mediaVolumeLabel = ui.text("Громкость: запрос…", 13, ui.muted());
+        volCard.addView(mediaVolumeLabel);
+        SeekBar volBar = new SeekBar(this);
+        volBar.setMax(100);
+        volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) { }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { sendVolume(obj("level", s.getProgress()), "Громкость"); }
+        });
+        volCard.addView(volBar);
+        LinearLayout vrow = ui.row();
+        TextView muteOn = ui.secondary("Без звука", R.drawable.ic_vol_off);
+        muteOn.setOnClickListener(v -> sendVolume(obj("mute", true), "Без звука"));
+        ui.addWeighted(vrow, muteOn, 1f);
+        TextView muteOff = ui.tealButton("Включить звук", R.drawable.ic_vol_up);
+        muteOff.setOnClickListener(v -> sendVolume(obj("mute", false), "Звук включён"));
+        ui.addWeighted(vrow, muteOff, 1f);
+        volCard.addView(vrow);
+        contentBox.addView(volCard);
+        refreshVolumeUi();
+
+        contentBox.addView(ui.section("Сейчас играет"));
+        LinearLayout nowCard = ui.card();
+        nowCard.addView(ui.text("Название трека, исполнитель, обложка и позиция воспроизведения: нет данных — Windows не передаёт их серверу без системного SMTC-моста. Кнопки выше управляют активным плеером на ПК, а громкость задаётся точно в процентах.", 13, ui.muted()));
+        contentBox.addView(nowCard);
+    }
+
+    private static JSONObject obj(Object... kv) {
+        JSONObject o = new JSONObject();
+        try { for (int i = 0; i + 1 < kv.length; i += 2) o.put(String.valueOf(kv[i]), kv[i + 1]); } catch (Exception ignored) { }
+        return o;
+    }
+
+    private void sendVolume(final JSONObject body, final String label) {
+        io.execute(() -> {
+            try {
+                JSONObject r = callPost("/api/volume", body);
+                reportOk(label, r == null ? "" : r.optString("detail", ""));
+                uiHandler.post(this::refreshVolumeUi);
+            } catch (Exception e) { reportError(label, e); }
+        });
+    }
+
+    private void refreshVolumeUi() {
+        if (client == null) return;
+        io.execute(() -> {
+            try {
+                JSONObject r = callPost("/api/volume", new JSONObject());
+                final int level = r.optInt("level", -1);
+                final boolean muted = r.optBoolean("muted", false);
+                uiHandler.post(() -> {
+                    if (destroyed || mediaVolumeLabel == null) return;
+                    mediaVolumeLabel.setText(level < 0 ? "Громкость: нет данных" : "Громкость Windows: " + level + "%" + (muted ? " · без звука" : ""));
+                });
+            } catch (Exception e) {
+                final String msg = ApiClient.friendlyError(e);
+                uiHandler.post(() -> { if (mediaVolumeLabel != null) mediaVolumeLabel.setText("Громкость: нет данных — " + msg); });
+            }
+        });
+    }
+
+    private void recordLatency(int ms) {
+        lastSyncAt = System.currentTimeMillis();
+        latencyHistory.add(ms);
+        while (latencyHistory.size() > 40) latencyHistory.remove(0);
+        if (latencyGraph != null) latencyGraph.addSample(ms);
+        if (netInfoView != null) renderNetworkInfo();
+    }
+
+    // -- Monitors & windows tab ----------------------------------------
+
+    private void buildMonitorsTab() {
+        contentBox.addView(ui.section("Мониторы"));
+        TextView hint = ui.text("Реальные мониторы и окна с компьютера. Кнопки перемещают существующее окно через Windows API и проверяют результат.", 13, ui.muted());
+        contentBox.addView(hint);
+        monitorsBox = ui.column();
+        contentBox.addView(monitorsBox);
+        TextView refresh = ui.secondary("Обновить список", R.drawable.ic_refresh);
+        refresh.setOnClickListener(v -> loadMonitors());
+        contentBox.addView(refresh);
+        loadMonitors();
+    }
+
+    private void loadMonitors() {
+        if (client == null) return;
+        io.execute(() -> {
+            JSONArray monitors = null;
+            JSONArray windows = null;
+            String err = "";
+            try { monitors = callGet("/api/monitors").optJSONArray("monitors"); } catch (Exception e) { err = ApiClient.friendlyError(e); }
+            try { windows = callGet("/api/windows").optJSONArray("windows"); } catch (Exception e) { if (err.isEmpty()) err = ApiClient.friendlyError(e); }
+            final JSONArray m = monitors, w = windows;
+            final String e = err;
+            uiHandler.post(() -> { if (destroyed || monitorsBox == null) return; renderMonitors(m, w, e); });
+        });
+    }
+
+    private void renderMonitors(JSONArray monitors, JSONArray windows, String err) {
+        if (monitorsBox == null) return;
+        monitorsBox.removeAllViews();
+        if (monitors == null && windows == null) {
+            monitorsBox.addView(ui.text("Не удалось получить данные: " + err, 13, ui.danger()));
+            return;
+        }
+        if (monitors != null) {
+            LinearLayout scheme = ui.card();
+            scheme.addView(ui.bold("Схема мониторов", 15, ui.text()));
+            LinearLayout schemeRow = ui.row();
+            for (int i = 0; i < monitors.length(); i++) {
+                JSONObject mo = monitors.optJSONObject(i);
+                if (mo == null) continue;
+                boolean primary = mo.optBoolean("primary", false);
+                LinearLayout box = ui.column();
+                box.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
+                box.setBackground(ui.rounded(primary ? ui.accentSoft() : ui.surface2(), 14, ui.border(), 1));
+                box.addView(ui.bold("Монитор " + mo.optInt("index", i + 1), 14, ui.text()));
+                box.addView(ui.text(mo.optInt("width") + "×" + mo.optInt("height"), 12, ui.muted()));
+                box.addView(ui.text(primary ? "основной" : "дополнительный", 11.5f, primary ? ui.accent() : ui.muted()));
+                ui.addWeighted(schemeRow, box, 1f);
+            }
+            scheme.addView(schemeRow);
+            monitorsBox.addView(scheme);
+        }
+        if (windows != null) {
+            monitorsBox.addView(ui.section("Окна на ПК"));
+            int shown = 0;
+            for (int i = 0; i < windows.length() && shown < 12; i++) {
+                JSONObject wo = windows.optJSONObject(i);
+                if (wo == null) continue;
+                final String title = wo.optString("title", "");
+                if (title.isEmpty()) continue;
+                shown++;
+                LinearLayout card = ui.card();
+                card.addView(ui.bold(title.length() > 44 ? title.substring(0, 44) + "…" : title, 14, ui.text()));
+                card.addView(ui.text((wo.optBoolean("foreground", false) ? "● активно · " : "") + wo.optString("process", "") + " · монитор " + wo.optInt("monitor", 0), 12, ui.muted()));
+                LinearLayout r1 = ui.row();
+                TextView left = ui.soft("◀ На левый", 0);
+                left.setOnClickListener(v -> windowOp(title, "monitor", "left"));
+                ui.addWeighted(r1, left, 1f);
+                TextView next = ui.soft("Другой ▶", 0);
+                next.setOnClickListener(v -> windowOp(title, "monitor", "next"));
+                ui.addWeighted(r1, next, 1f);
+                card.addView(r1);
+                LinearLayout r2 = ui.row();
+                TextView prev = ui.soft("Пред. монитор", 0);
+                prev.setOnClickListener(v -> windowOp(title, "monitor", "prev"));
+                ui.addWeighted(r2, prev, 1f);
+                TextView primary = ui.soft("Основной", 0);
+                primary.setOnClickListener(v -> windowOp(title, "monitor", "primary"));
+                ui.addWeighted(r2, primary, 1f);
+                card.addView(r2);
+                LinearLayout r3 = ui.row();
+                TextView max = ui.soft("Развернуть", 0);
+                max.setOnClickListener(v -> windowOp(title, "action", "maximize"));
+                ui.addWeighted(r3, max, 1f);
+                TextView min = ui.soft("Свернуть", 0);
+                min.setOnClickListener(v -> windowOp(title, "action", "minimize"));
+                ui.addWeighted(r3, min, 1f);
+                TextView focus = ui.tealButton("Активировать", 0);
+                focus.setOnClickListener(v -> windowOp(title, "action", "focus"));
+                ui.addWeighted(r3, focus, 1f);
+                card.addView(r3);
+                monitorsBox.addView(card);
+            }
+            if (shown == 0) monitorsBox.addView(ui.text("Окон не найдено.", 13, ui.muted()));
+        }
+    }
+
+    private void windowOp(final String title, final String type, final String value) {
+        io.execute(() -> {
+            try {
+                JSONObject body = new JSONObject().put("title", title);
+                JSONObject r;
+                if ("monitor".equals(type)) {
+                    body.put("monitor", value).put("mode", "normal");
+                    r = callPost("/api/windows/move", body);
+                } else {
+                    body.put("action", value);
+                    r = callPost("/api/windows/action", body);
+                }
+                String detail = r == null ? "Готово" : r.optString("detail", "Готово");
+                boolean verified = r == null || !r.has("verified") || r.optBoolean("verified", true);
+                if (!verified) detail += " (не подтверждено)";
+                reportOk("Окно", detail);
+                uiHandler.post(this::loadMonitors);
+            } catch (Exception e) {
+                reportError("Окно", e);
+            }
+        });
+    }
+
+    // -- Network & diagnostics tab -------------------------------------
+
+    private void buildNetworkTab() {
+        contentBox.addView(ui.section("Состояние сети"));
+        LinearLayout card = ui.card();
+        netInfoView = ui.text("", 13.5f, ui.text());
+        netInfoView.setLineSpacing(ui.dp(4), 1f);
+        card.addView(netInfoView);
+        contentBox.addView(card);
+
+        contentBox.addView(ui.section("Задержка соединения"));
+        LinearLayout graphCard = ui.card();
+        latencyGraph = new LatencyGraphView(this, ui.accent());
+        graphCard.addView(latencyGraph, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(120)));
+        contentBox.addView(graphCard);
+        for (int ms : latencyHistory) latencyGraph.addSample(ms);
+
+        contentBox.addView(ui.section("История подключений"));
+        LinearLayout hist = ui.card();
+        if (connectionHistory.isEmpty()) {
+            hist.addView(ui.text("Пока нет событий — связь стабильна.", 13, ui.muted()));
+        } else {
+            for (int i = connectionHistory.size() - 1; i >= Math.max(0, connectionHistory.size() - 12); i--) {
+                hist.addView(ui.text(connectionHistory.get(i), 12.5f, ui.muted()));
+            }
+        }
+        contentBox.addView(hist);
+        renderNetworkInfo();
+    }
+
+    private void renderNetworkInfo() {
+        if (netInfoView == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("Соединение: ").append(connected ? "подключено" : "нет связи").append("\n");
+        sb.append("Адрес сервера: ").append(activeBaseUrl.isEmpty() ? "—" : activeBaseUrl).append("\n");
+        sb.append("Защита: ").append(serverTls ? "HTTPS (TLS)" : "HTTP (без шифрования)").append("\n");
+        sb.append("Задержка: ").append(lastLatency >= 0 ? lastLatency + " мс" : "Нет данных").append("\n");
+        sb.append("Сервер: ").append(serverVersion.isEmpty() ? "Нет данных" : serverVersion);
+        if (!serverHostname.isEmpty()) sb.append(" · ").append(serverHostname);
+        sb.append("\n");
+        sb.append("Последняя синхронизация: ").append(lastSyncAt == 0 ? "Нет данных"
+                : new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date(lastSyncAt))).append("\n");
+        sb.append("Потери связи: ").append(connectionLostCount);
+        if (!lastError.isEmpty()) sb.append("\nПоследняя ошибка: ").append(lastError);
+        netInfoView.setText(sb.toString());
     }
 
     // -- Power tab ------------------------------------------------------
@@ -4110,7 +4396,11 @@ public class MainActivity extends Activity {
     private void setConnection(boolean ok, String message) {
         if (statusKnown && ok != connected) {
             notifyStatus(ok, ok ? "Связь с компьютером восстановлена" : "Нет связи с компьютером");
+            if (!ok) connectionLostCount++;
+            connectionHistory.add(new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date()) + (ok ? "  ● связь восстановлена" : "  ○ потеря связи"));
+            while (connectionHistory.size() > 40) connectionHistory.remove(0);
         }
+        if (!ok) lastError = message;
         connected = ok;
         statusKnown = true;
         if (statusView != null) {
@@ -4119,6 +4409,7 @@ public class MainActivity extends Activity {
             ui.pulse(statusView);
         }
         updateHero();
+        if (netInfoView != null) renderNetworkInfo();
     }
 
     private void startMonitor() {
@@ -4159,6 +4450,7 @@ public class MainActivity extends Activity {
                         if (fok && payload != null) {
                             lastLatency = ms;
                             lastError = "";
+                            recordLatency((int) ms);
                             serverVersion = payload.optString("version", serverVersion);
                             serverHostname = payload.optString("hostname", serverHostname);
                             JSONObject st = payload.optJSONObject("status");

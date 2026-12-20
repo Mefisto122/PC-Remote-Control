@@ -29,6 +29,7 @@ public class VoiceController implements RecognitionListener {
         void onPartial(String text);
         void onResult(String text, List<String> alternatives);
         void onError(String message, boolean recoverable);
+        default void onRms(float rmsDb) { }
     }
 
     private final Context context;
@@ -151,7 +152,7 @@ public class VoiceController implements RecognitionListener {
 
     @Override public void onReadyForSpeech(Bundle params) { }
     @Override public void onBeginningOfSpeech() { }
-    @Override public void onRmsChanged(float rmsdB) { }
+    @Override public void onRmsChanged(float rmsdB) { listener.onRms(rmsdB); }
     @Override public void onBufferReceived(byte[] buffer) { }
     @Override public void onEndOfSpeech() { setListening(false); }
 
