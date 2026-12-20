@@ -29,7 +29,12 @@ public class InstallResultReceiver extends BroadcastReceiver {
                 return;
             }
             String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            Toast.makeText(context, "Установка обновления не удалась" + (message != null && !message.isEmpty() ? ": " + message : ""), Toast.LENGTH_LONG).show();
+            String text = "Установка обновления не удалась" + (message != null && !message.isEmpty() ? ": " + message : "");
+            try {
+                context.getSharedPreferences("pc_remote", Context.MODE_PRIVATE).edit()
+                        .putString("last_install_error", text).apply();
+            } catch (Throwable ignored) { }
+            Toast.makeText(context, text, Toast.LENGTH_LONG).show();
         } catch (Throwable ignored) {
         }
     }

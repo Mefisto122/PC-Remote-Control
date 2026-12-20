@@ -1658,6 +1658,20 @@ public class MainActivity extends Activity {
         if (profile == null || client == null) { showDevices(); return; }
         uploadPendingCrash();
         postUiDelayed(this::maybeAutoCheckAppUpdate, 4000);
+        final String installError = prefs.getString("last_install_error", "");
+        if (!installError.isEmpty()) {
+            prefs.edit().remove("last_install_error").apply();
+            reportClientLog("APP_INSTALL " + installError);
+            postUiDelayed(() -> {
+                try {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Установка обновления")
+                            .setMessage(installError + "\n\nЕсли APK подписан другим ключом, удалите приложение и установите новый APK вручную один раз — дальше обновления будут ставиться сами.")
+                            .setPositiveButton("OK", null)
+                            .show();
+                } catch (Throwable ignored) { }
+            }, 1200);
+        }
 
         LinearLayout root = screenRoot();
         tabsAnimated = false;

@@ -10,14 +10,17 @@ android {
         applicationId 'com.pcremote'
         minSdk 26
         targetSdk 34
-        versionCode 32
-        versionName '6.7.1'
+        versionCode 33
+        versionName '6.7.2'
     }
 
     signingConfigs {
         release {
             // Signed with the standard debug keystore so the APK can be
             // installed directly (sideloaded) without extra setup.
+            // NOTE: release APKs are rebuilt locally and uploaded to the GitHub release
+            // with `gh release upload --clobber`, because CI runners generate a new random
+            // debug keystore on every run (different signature => in-app update fails).
             storeFile file(System.getProperty("user.home") + "/.android/debug.keystore")
             storePassword 'android'
             keyAlias 'androiddebugkey'
