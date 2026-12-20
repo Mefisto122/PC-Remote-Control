@@ -73,7 +73,7 @@ except ImportError:  # pragma: no cover
     ImageGrab = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "3.3.2"
+VERSION = "3.3.3"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -547,6 +547,8 @@ if os.name == "nt":
     _k32.WaitForSingleObject.restype = wintypes.DWORD
     _k32.GetTickCount64.restype = ctypes.c_ulonglong
     _k32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+    _k32.ProcessIdToSessionId.restype = wintypes.BOOL
+    _k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
     _k32.LocalFree.argtypes = [ctypes.c_void_p]
     _k32.LocalFree.restype = ctypes.c_void_p
     _adv.OpenProcessToken.restype = wintypes.BOOL
@@ -613,10 +615,38 @@ def _port_open(host: str, port: int, timeout: float = 0.4) -> bool:
         return False
 
 
-def _session_id_of_current_process() -> int | None:
+def _process_session_id(pid: int) -> int | None:
+    """Session ID of a process via WinAPI (psutil does not expose session IDs)."""
+    if os.name != "nt":
+        return None
     try:
-        if psutil is not None:
-            return int(psutil.Process().session_id())
+        sid = wintypes.DWORD(0)
+        if _k32.ProcessIdToSessionId(wintypes.DWORD(int(pid)), ctypes.byref(sid)):
+            return int(sid.value)
+    except Exception:
+        pass
+    return None
+
+
+def _session_id_of_current_process() -> int | None:
+    return _process_session_id(os.getpid())
+
+
+def _find_process_in_session(names: tuple[str, ...], session: int) -> int | None:
+    """PID of the first process with one of the given names in the given Windows session."""
+    if psutil is None:
+        return None
+    wanted = {name.lower() for name in names}
+    try:
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                if name not in wanted:
+                    continue
+                if _process_session_id(proc.info["pid"]) == session:
+                    return int(proc.info["pid"])
+            except Exception:
+                continue
     except Exception:
         pass
     return None
@@ -633,17 +663,10 @@ def _windows_locked() -> bool | None:
     if os.name != "nt":
         return None
     try:
-        if psutil is not None:
-            own_session = _session_id_of_current_process()
-            target_session = own_session if own_session not in (None, 0) else _console_session_id()
-            for proc in psutil.process_iter(["name"]):
-                try:
-                    name = (proc.info.get("name") or "").lower()
-                    if name == "logonui.exe":
-                        if target_session is None or proc.session_id() == target_session:
-                            return True
-                except Exception:
-                    continue
+        own_session = _session_id_of_current_process()
+        target_session = own_session if own_session not in (None, 0) else _console_session_id()
+        if _find_process_in_session(("logonui.exe",), target_session) is not None:
+            return True
         handle = _u32.OpenInputDesktop(0, False, 0x0001)
         if not handle:
             return True
@@ -889,17 +912,12 @@ def _launch_in_console_session(cmdline: str, desktop: str = "WinSta0\\Winlogon",
     session = _console_session_id()
     if session == 0xFFFFFFFF:
         raise RuntimeError("Нет активной консольной сессии")
-    winlogon_pid = None
-    if psutil is not None:
-        for proc in psutil.process_iter(["pid", "name"]):
-            try:
-                if (proc.info.get("name") or "").lower() == "winlogon.exe" and proc.session_id() == session:
-                    winlogon_pid = int(proc.info["pid"])
-                    break
-            except Exception:
-                continue
+    # winlogon.exe runs in the interactive session; LogonUI.exe is its child on the lock screen.
+    winlogon_pid = _find_process_in_session(("winlogon.exe",), session)
     if winlogon_pid is None:
-        raise RuntimeError("Процесс winlogon.exe не найден")
+        winlogon_pid = _find_process_in_session(("logonui.exe",), session)
+    if winlogon_pid is None:
+        raise RuntimeError("Процесс входа Windows (winlogon.exe) не найден в активной сессии")
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     TOKEN_ALL_ACCESS = 0xF01FF
     CREATE_UNICODE_ENVIRONMENT = 0x00000400
@@ -1004,16 +1022,9 @@ def _console_user_logged_in() -> bool:
     if os.name != "nt" or psutil is None:
         return False
     try:
-        session = _console_session_id()
-        for proc in psutil.process_iter(["name"]):
-            try:
-                if (proc.info.get("name") or "").lower() == "explorer.exe" and proc.session_id() == session:
-                    return True
-            except Exception:
-                continue
+        return _find_process_in_session(("explorer.exe",), _console_session_id()) is not None
     except Exception:
-        pass
-    return False
+        return False
 
 
 def _apply_autologon(enabled: bool) -> dict:

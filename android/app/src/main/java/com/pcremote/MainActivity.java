@@ -670,6 +670,34 @@ public class MainActivity extends Activity {
         }));
         body.addView(connCard);
 
+        body.addView(ui.section("ИИ-помощник (по желанию)"));
+        LinearLayout aiCard = ui.card();
+        aiCard.addView(ui.text("Если команда не распознана встроенным разбором, она уйдёт в нейросеть через OpenAI-совместимый API (например, OpenRouter). Ключ хранится только на телефоне. Оставьте поля пустыми, чтобы отключить.", 12.5f, ui.muted()));
+        final EditText aiUrl = ui.edit("https://openrouter.ai/api/v1/chat/completions",
+                prefs.getString("ai_url", "https://openrouter.ai/api/v1/chat/completions"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        final EditText aiModel = ui.edit("Модель, например google/gemini-2.0-flash-lite-001", prefs.getString("ai_model", ""), InputType.TYPE_CLASS_TEXT);
+        final EditText aiKey = ui.edit("API-ключ", prefs.getString("ai_key", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        aiCard.addView(ui.caption("Адрес API (chat/completions)"));
+        aiCard.addView(aiUrl);
+        aiCard.addView(ui.caption("Модель"));
+        aiCard.addView(aiModel);
+        aiCard.addView(ui.caption("API-ключ"));
+        aiCard.addView(aiKey);
+        TextView aiHelp = ui.caption("Как включить бесплатно: зарегистрируйтесь на openrouter.ai → Keys → Create Key, вставьте ключ сюда, в поле «Модель» укажите модель с пометкой :free, например meta-llama/llama-3.3-70b-instruct:free или google/gemini-2.0-flash-exp:free. Потом можно говорить «спроси …» или просто любую фразу — ИИ ответит голосом.");
+        aiHelp.setPadding(0, ui.dp(4), 0, ui.dp(8));
+        aiCard.addView(aiHelp);
+        TextView saveAi = ui.soft("Сохранить настройки ИИ", R.drawable.ic_check);
+        saveAi.setOnClickListener(v -> {
+            prefs.edit()
+                    .putString("ai_url", aiUrl.getText().toString().trim())
+                    .putString("ai_model", aiModel.getText().toString().trim())
+                    .putString("ai_key", aiKey.getText().toString().trim())
+                    .apply();
+            Toast.makeText(this, aiConfigured() ? "ИИ-помощник включён" : "ИИ-помощник выключен (нужны адрес, модель и ключ)", Toast.LENGTH_SHORT).show();
+        });
+        aiCard.addView(saveAi);
+        body.addView(aiCard);
+
         body.addView(ui.section("Подсказка"));
         LinearLayout tip = ui.card();
         tip.addView(ui.text("Чувствительность тачпада настраивается на вкладке «Мышь». PIN нигде не сохраняется: для автовхода используется отдельный токен устройства, который можно сбросить в «Диагностике».", 13, ui.muted()));
@@ -1631,9 +1659,129 @@ public class MainActivity extends Activity {
         try { tts.speak(toSay, TextToSpeech.QUEUE_FLUSH, null, "pcremote"); } catch (Exception ignored) { }
     }
 
+    private static final String AI_SYSTEM_PROMPT =
+            "Ты — голосовой помощник для управления Windows-компьютером через приложение PC Remote Control. "
+            + "Пользователь говорит по-русски. Верни ТОЛЬКО один JSON-объект без пояснений и без markdown: "
+            + "{\"kind\":\"...\",\"value\":\"...\",\"query\":\"\",\"label\":\"...\",\"dangerous\":false,\"repeat\":1}. "
+            + "Допустимые kind и value: "
+            + "action — value одно из: click, doubleclick, rightclick, middleclick, scrollup, scrolldown, volumeup, volumedown, volumemute, playpause, nexttrack, prevtrack, stop, lock, unlock, sleep, hibernate, shutdown, restart, cancel_shutdown, screensaver_off, screensaver_on, keep_awake_on, keep_awake_off; "
+            + "key — value клавиша или сочетание: enter, esc, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1..f12, ctrl+c, ctrl+v, ctrl+x, ctrl+z, ctrl+s, ctrl+a, alt+tab, alt+f4, win+d, win+e, ctrl+shift+esc; "
+            + "type — value текст, который надо напечатать на компьютере; "
+            + "app — value одно из: yandex_music, telegram, browser, youtube, youtube_search, web_search, calculator, notepad, settings; query — поисковый запрос для youtube_search или web_search; "
+            + "status — показать состояние ПК; clip_get — получить буфер обмена ПК; clip_send — отправить буфер обмена телефона на ПК; "
+            + "say — value текст, который помощник произнесёт вслух; chat — value короткий дружелюбный ответ пользователю. "
+            + "label — короткое описание действия на русском. dangerous=true только для shutdown, restart, sleep, hibernate. "
+            + "repeat — сколько раз повторить действие (1..10, например «громче на пять» → volumeup, repeat 5). "
+            + "Если просят открыть приложение, которого нет в списке app, верни kind=chat с извинением. Если это просто разговор — kind=chat с коротким ответом.";
+
+    private boolean aiConfigured() {
+        return !prefs.getString("ai_key", "").isEmpty()
+                && !prefs.getString("ai_url", "").isEmpty()
+                && !prefs.getString("ai_model", "").isEmpty();
+    }
+
     private void handleVoiceCommand(final String text, final boolean fromVoice) {
         VoiceCommands.Command cmd = VoiceCommands.parse(text);
-        String prefix = "«" + text + "» → " + cmd.label;
+        if ("ai".equals(cmd.kind)) {
+            if (aiConfigured()) {
+                if (voiceResultView != null) {
+                    voiceResultView.setText("«" + text + "» → спрашиваю ИИ…");
+                    voiceResultView.setTextColor(ui.muted());
+                }
+                askAi(cmd.value, fromVoice);
+            } else {
+                showAiNotConfigured(fromVoice);
+            }
+            return;
+        }
+        if ("unknown".equals(cmd.kind) && aiConfigured()) {
+            if (voiceResultView != null) {
+                voiceResultView.setText("«" + text + "» → спрашиваю ИИ…");
+                voiceResultView.setTextColor(ui.muted());
+            }
+            askAi(text, fromVoice);
+            return;
+        }
+        dispatchVoiceCommand(cmd, fromVoice, text);
+    }
+
+    private void showAiNotConfigured(boolean fromVoice) {
+        String msg = "ИИ-помощник не настроен. Откройте «Настройки» → «ИИ-помощник» и укажите адрес API, модель и ключ.";
+        if (voiceResultView != null) {
+            voiceResultView.setText(msg);
+            voiceResultView.setTextColor(ui.warning());
+        }
+        if (fromVoice) speakReply("Ии помощник не настроен. Открой настройки и добавь ключ.");
+    }
+
+    private void askAi(final String phrase, final boolean fromVoice) {
+        final String url = prefs.getString("ai_url", "");
+        final String key = prefs.getString("ai_key", "");
+        final String model = prefs.getString("ai_model", "");
+        io.execute(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("model", model);
+                body.put("temperature", 0);
+                body.put("max_tokens", 300);
+                JSONArray messages = new JSONArray();
+                messages.put(new JSONObject().put("role", "system").put("content", AI_SYSTEM_PROMPT));
+                messages.put(new JSONObject().put("role", "user").put("content", phrase));
+                body.put("messages", messages);
+                byte[] payload = body.toString().getBytes("UTF-8");
+                java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(8000);
+                connection.setReadTimeout(25000);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setRequestProperty("Authorization", "Bearer " + key);
+                try (OutputStream out = connection.getOutputStream()) {
+                    out.write(payload);
+                }
+                int code = connection.getResponseCode();
+                InputStream stream = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                if (stream != null) {
+                    byte[] chunk = new byte[8192];
+                    int count;
+                    while ((count = stream.read(chunk)) != -1) buffer.write(chunk, 0, count);
+                    stream.close();
+                }
+                connection.disconnect();
+                String response = new String(buffer.toByteArray(), "UTF-8");
+                if (code < 200 || code >= 300) {
+                    throw new java.io.IOException("ИИ: HTTP " + code + (response.length() > 0 ? " " + response.substring(0, Math.min(120, response.length())) : ""));
+                }
+                JSONObject json = new JSONObject(response);
+                String content = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "");
+                int start = content.indexOf('{');
+                int end = content.lastIndexOf('}');
+                if (start < 0 || end <= start) throw new java.io.IOException("ИИ вернул непонятный ответ");
+                JSONObject obj = new JSONObject(content.substring(start, end + 1));
+                final VoiceCommands.Command cmd = new VoiceCommands.Command(
+                        obj.optString("kind", "unknown"),
+                        obj.optString("value", ""),
+                        obj.optString("label", obj.optString("kind", "Команда")),
+                        obj.optBoolean("dangerous", false),
+                        Math.max(1, Math.min(10, obj.optInt("repeat", 1))),
+                        obj.optString("query", ""));
+                uiHandler.post(() -> dispatchVoiceCommand(cmd, fromVoice, phrase));
+            } catch (Exception e) {
+                final String msg = ApiClient.friendlyError(e);
+                uiHandler.post(() -> {
+                    if (voiceResultView != null) {
+                        voiceResultView.setText("ИИ-помощник недоступен: " + msg);
+                        voiceResultView.setTextColor(ui.danger());
+                    }
+                    if (fromVoice) speakReply("Не поняла команду, и искусственный интеллект не ответил");
+                });
+            }
+        });
+    }
+
+    private void dispatchVoiceCommand(final VoiceCommands.Command cmd, final boolean fromVoice, final String sourceText) {
+        String prefix = "«" + sourceText + "» → " + cmd.label;
         if (voiceResultView != null) {
             voiceResultView.setText(prefix);
             voiceResultView.setTextColor(ui.text());
@@ -1714,10 +1862,17 @@ public class MainActivity extends Activity {
             case "settings":
                 showSettings();
                 break;
+            case "ai":
+                if (aiConfigured()) {
+                    askAi(cmd.value, fromVoice);
+                } else {
+                    showAiNotConfigured(fromVoice);
+                }
+                break;
             default:
                 String hint = "Не поняла команду. Попробуйте: «включи Яндекс Музыку», «громче», «пауза», «заблокируй компьютер», «сверни все окна», «напиши привет».";
                 if (voiceResultView != null) {
-                    voiceResultView.setText("«" + text + "» → " + hint);
+                    voiceResultView.setText("«" + sourceText + "» → " + hint);
                     voiceResultView.setTextColor(ui.warning());
                 }
                 if (fromVoice) speakReply("Не поняла команду");
@@ -1881,7 +2036,8 @@ public class MainActivity extends Activity {
                 + "• Ввод: «напиши привет мир», «нажми энтер», «нажми пробел», «стрелка вниз»\n"
                 + "• Мышь: «клик», «правый клик», «двойной клик», «прокрути вниз»\n"
                 + "• Буфер: «скопируй с пк», «отправь буфер на пк»\n"
-                + "• Прочее: «статус», «открой экран», «открой клавиатуру», «открой файлы»", 13, ui.muted()));
+                + "• Прочее: «статус», «открой экран», «открой клавиатуру», «открой файлы»\n"
+                + "• Если команда не распознана, а в «Настройках» указан ИИ-помощник (адрес API, модель, ключ) — фраза уйдёт в нейросеть, и она вернёт команду или ответ голосом.", 13, ui.muted()));
         contentBox.addView(help);
 
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);

@@ -141,6 +141,12 @@ public class VoiceCommands {
             String text = sayMatcher.group(1).trim();
             return new Command("say", text, "Сказать: " + text, false, 1);
         }
+        Matcher askMatcher = Pattern.compile("^(?:спроси(?:\\s+у\\s+ии)?|вопрос)\\s*[:,-]?\\s*(.+)$",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL).matcher(original);
+        if (askMatcher.matches()) {
+            String question = askMatcher.group(1).trim();
+            if (!question.isEmpty()) return new Command("ai", question, "Спросить ИИ: " + question, false, 1);
+        }
 
         // Allow-listed apps and web search ("Jarvis"-style requests)
         Matcher ytMatcher = Pattern.compile("(?:на\\s+)?(?:ютубе|ютуб|youtube)\\s+(.+)$").matcher(t);
