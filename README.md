@@ -1,4 +1,4 @@
-# PC Remote Control 7.1.0 — JARVIS COMMAND DECK
+# PC Remote Control 8.0.0 — JARVIS CORE
 
 Единая собственная система управления своим Windows-компьютером с Android-телефона (Samsung). Состоит из двух частей одного продукта:
 

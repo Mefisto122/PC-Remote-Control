@@ -25,7 +25,7 @@ import java.util.Random;
  * Paused automatically when the view is detached or system animations are off.
  */
 public class AuroraDrawable extends Drawable {
-    private static final int STARS = 46;
+    private static final int STARS = 18;
 
     private final int topColor;
     private final int bottomColor;
@@ -63,9 +63,9 @@ public class AuroraDrawable extends Drawable {
         this.bottomColor = bottomColor;
         this.density = density;
         boolean dark = Color.red(topColor) + Color.green(topColor) + Color.blue(topColor) < 200;
-        this.gridColor = dark ? Color.argb(14, 120, 160, 255) : Color.argb(18, 60, 90, 160);
+        this.gridColor = dark ? Color.argb(7, 120, 160, 255) : Color.argb(12, 60, 90, 160);
         this.starColor = dark ? Color.argb(255, 210, 235, 255) : Color.argb(255, 60, 90, 140);
-        this.blobRadius = 360f * density;
+        this.blobRadius = 330f * density;
         this.blobPaints = new Paint[blobColors.length];
         this.speedsX = new float[blobColors.length];
         this.speedsY = new float[blobColors.length];
@@ -129,7 +129,7 @@ public class AuroraDrawable extends Drawable {
 
         // --- twinkling particles ---
         boolean dark = Color.red(topColor) + Color.green(topColor) + Color.blue(topColor) < 200;
-        int baseAlpha = dark ? 150 : 70;
+        int baseAlpha = dark ? 75 : 55;
         for (int i = 0; i < STARS; i++) {
             float y = (starY[i] - cycle * starSpeed[i] * 4f) % 1f;
             if (y < 0f) y += 1f;

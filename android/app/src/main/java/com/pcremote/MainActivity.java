@@ -327,6 +327,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         installCrashHandler();
         prefs = getSharedPreferences("pc_remote", MODE_PRIVATE);
+        Ui.setPalette(prefs.getInt("accent_palette", 0));
         // 7.1: passive microphone caused Google's recognizer chime and occasional false wake-ups.
         // One-time safe defaults: voice starts only after an explicit tap. The user can re-enable
         // wake mode in the Voice screen at any time.
@@ -909,6 +910,39 @@ public class MainActivity extends Activity {
             }
         }));
         body.addView(themeCard);
+
+        body.addView(ui.section("Палитра и градиент"));
+        LinearLayout paletteCard = ui.card();
+        paletteCard.addView(ui.caption("Выберите настроение интерфейса — акцент изменится на кнопках, ядре JARVIS, навигации и карточках."));
+        String[] paletteNames = {"Аврора", "Океан", "Закат", "Лес", "Графит", "Небула"};
+        int[][] paletteColors = {
+                {Color.rgb(98,214,232), Color.rgb(155,138,251)},
+                {Color.rgb(92,169,255), Color.rgb(99,222,232)},
+                {Color.rgb(255,174,112), Color.rgb(242,119,170)},
+                {Color.rgb(95,220,166), Color.rgb(93,190,207)},
+                {Color.rgb(196,208,224), Color.rgb(132,164,205)},
+                {Color.rgb(224,133,255), Color.rgb(104,190,255)}
+        };
+        for (int rowIndex = 0; rowIndex < 3; rowIndex++) {
+            LinearLayout paletteRow = ui.row();
+            paletteRow.setPadding(0, ui.dp(7), 0, 0);
+            for (int col = 0; col < 2; col++) {
+                final int index = rowIndex * 2 + col;
+                TextView option = ui.bold(paletteNames[index] + (prefs.getInt("accent_palette", 0) == index ? "  ✓" : ""), 13, Color.WHITE);
+                option.setGravity(Gravity.CENTER);
+                option.setPadding(ui.dp(12), ui.dp(13), ui.dp(12), ui.dp(13));
+                option.setBackground(ui.gradientRipple(paletteColors[index][0], paletteColors[index][1], 16));
+                option.setOnClickListener(v -> {
+                    prefs.edit().putInt("accent_palette", index).apply();
+                    Ui.setPalette(index);
+                    Toast.makeText(this, "Палитра: " + paletteNames[index], Toast.LENGTH_SHORT).show();
+                    recreate();
+                });
+                ui.addWeighted(paletteRow, option, 1f);
+            }
+            paletteCard.addView(paletteRow);
+        }
+        body.addView(paletteCard);
 
         body.addView(ui.section("Подключение"));
         LinearLayout connCard = ui.card();
@@ -1785,9 +1819,41 @@ public class MainActivity extends Activity {
         startMonitor();
     }
 
+    /** Compact two-column action sheet used instead of tall platform text lists. */
+    private void showGridMenu(String title, String[] labels, int[] icons, java.util.function.IntConsumer onPick) {
+        LinearLayout sheet = ui.column();
+        sheet.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(14));
+        TextView heading = ui.bold(title, 20, ui.text());
+        heading.setPadding(ui.dp(4), 0, 0, ui.dp(10));
+        sheet.addView(heading);
+        final AlertDialog[] holder = new AlertDialog[1];
+        LinearLayout row = null;
+        for (int i = 0; i < labels.length; i++) {
+            if (i % 2 == 0) {
+                row = ui.row();
+                sheet.addView(row);
+            }
+            final int choice = i;
+            LinearLayout tile = ui.tile(icons[i], labels[i], Ui.STYLE_SURFACE);
+            tile.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                onPick.accept(choice);
+            });
+            ui.addWeighted(row, tile, 1f);
+        }
+        if (labels.length % 2 == 1 && row != null) {
+            View spacer = new View(this);
+            ui.addWeighted(row, spacer, 1f);
+        }
+        holder[0] = new AlertDialog.Builder(this).setView(sheet).create();
+        holder[0].show();
+    }
+
     private void showControlMenu() {
-        String[] items = {"Журнал действий", "Диагностика соединения", "Проверить связь", "JARVIS в браузере", dark ? "Светлая тема" : "Тёмная тема", "Настройки", "Сменить компьютер", "Отключиться"};
-        new AlertDialog.Builder(this).setTitle("Меню").setItems(items, (d, which) -> {
+        String[] items = {"Журнал", "Диагностика", "Проверить связь", "JARVIS в браузере", dark ? "Светлая тема" : "Тёмная тема", "Настройки", "Сменить ПК", "Отключиться"};
+        int[] icons = {R.drawable.ic_history, R.drawable.ic_shield, R.drawable.ic_refresh, R.drawable.ic_link,
+                dark ? R.drawable.ic_sun : R.drawable.ic_moon, R.drawable.ic_tune, R.drawable.ic_computer, R.drawable.ic_back};
+        showGridMenu("Управление", items, icons, which -> {
             if (which == 0) showLogDialog();
             else if (which == 1) showDiagnostics();
             else if (which == 2) checkConnectionNow();
@@ -1796,7 +1862,7 @@ public class MainActivity extends Activity {
             else if (which == 5) showSettings();
             else if (which == 6) { stopMonitor(); flushTyped(); showDevices(); }
             else if (which == 7) disconnect();
-        }).show();
+        });
     }
 
     /**
@@ -1906,8 +1972,11 @@ public class MainActivity extends Activity {
     }
 
     private void showMoreDialog() {
-        final String[] items = {"Клавиатура", "Медиа и громкость", "Питание", "Компьютер (ПК)", "Экран", "JARVIS в браузере", "Журнал действий", "Настройки", "Сменить компьютер", "Отключиться"};
-        new AlertDialog.Builder(this).setTitle("Ещё").setItems(items, (d, which) -> {
+        final String[] items = {"Клавиатура", "Медиа", "Питание", "Компьютер", "Экран ПК", "JARVIS в браузере", "Журнал", "Настройки", "Сменить ПК", "Отключиться"};
+        int[] icons = {R.drawable.ic_keyboard, R.drawable.ic_play, R.drawable.ic_power, R.drawable.ic_computer,
+                R.drawable.ic_screen, R.drawable.ic_link, R.drawable.ic_history, R.drawable.ic_tune,
+                R.drawable.ic_monitor, R.drawable.ic_back};
+        showGridMenu("Все инструменты", items, icons, which -> {
             if (which == 0) openTab(1);
             else if (which == 1) openTab(2);
             else if (which == 2) openTab(3);
@@ -1918,7 +1987,7 @@ public class MainActivity extends Activity {
             else if (which == 7) showSettings();
             else if (which == 8) { stopMonitor(); flushTyped(); showDevices(); }
             else if (which == 9) disconnect();
-        }).show();
+        });
     }
 
     /** Bottom navigation: Главная / Мышь / Голос / Файлы / Ещё. */
@@ -2098,51 +2167,43 @@ public class MainActivity extends Activity {
     // -- Home dashboard -------------------------------------------------
 
     private void buildHome() {
-        // ---------- 0. JARVIS command deck: the visual centre of the redesigned home ----------
-        GlowCard commandDeck = new GlowCard(this, 30f, ui.whiteGlow());
+        // ---------- 0. JARVIS 3D core: the single visual signature of the product ----------
+        GlowCard commandDeck = new GlowCard(this, 26f, ui.whiteGlow());
         commandDeck.setOrientation(LinearLayout.VERTICAL);
-        commandDeck.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
-        commandDeck.setBackground(ui.heroRipple(30));
-        commandDeck.setElevation(ui.dp(7));
+        commandDeck.setPadding(ui.dp(18), ui.dp(14), ui.dp(16), ui.dp(14));
+        commandDeck.setBackground(ui.aurora(26));
+        commandDeck.setElevation(ui.dp(3));
         LinearLayout deckRow = ui.row();
         JarvisCoreView deckCore = new JarvisCoreView(this);
         deckCore.setRunning(true);
-        deckCore.setContentDescription("Ядро Джарвиса");
+        deckCore.setContentDescription("3D-ядро Джарвиса");
         homeCore = deckCore;
         deckCore.setState(lastCoreState);
-        deckRow.addView(deckCore, new LinearLayout.LayoutParams(ui.dp(92), ui.dp(92)));
+        deckRow.addView(deckCore, new LinearLayout.LayoutParams(ui.dp(126), ui.dp(126)));
         LinearLayout deckTexts = ui.column();
-        deckTexts.setPadding(ui.dp(16), 0, 0, 0);
-        TextView deckTitle = ui.bold("JARVIS COMMAND CORE", 22, Color.WHITE);
-        deckTitle.setLetterSpacing(0.04f);
+        deckTexts.setPadding(ui.dp(14), 0, ui.dp(6), 0);
+        TextView deckTitle = ui.bold("JARVIS CORE", 22, ui.text());
+        deckTitle.setLetterSpacing(0.07f);
         deckTexts.addView(deckTitle);
-        TextView deckSub = ui.text("Голос, ИИ и управление ПК в одном ядре", 13, Color.argb(225, 235, 248, 255));
-        deckSub.setPadding(0, ui.dp(3), 0, ui.dp(9));
+        TextView deckSub = ui.text("Нажмите на ядро — голос, команды и управление ПК", 12.5f, ui.muted());
+        deckSub.setMaxLines(3);
+        deckSub.setPadding(0, ui.dp(5), 0, ui.dp(10));
         deckTexts.addView(deckSub);
-        LinearLayout deckBadges = ui.row();
-        deckBadges.addView(ui.badge("● ONLINE", ui.success(), Color.argb(45, 74, 222, 160)));
-        View deckGap = new View(this);
-        deckGap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(7), ui.dp(1)));
-        deckBadges.addView(deckGap);
-        deckBadges.addView(ui.badge("ГОЛОС", ui.accent(), Color.argb(38, 99, 245, 255)));
-        deckGap = new View(this);
-        deckGap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(7), ui.dp(1)));
-        deckBadges.addView(deckGap);
-        deckBadges.addView(ui.badge("3D CORE", Color.WHITE, Color.argb(34, 255, 255, 255)));
-        deckTexts.addView(deckBadges);
+        deckTexts.addView(ui.badge("● СИСТЕМА ГОТОВА", ui.success(), ui.successSoft()));
         deckRow.addView(deckTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView deckArrow = new ImageView(this);
+        deckArrow.setImageResource(R.drawable.ic_next);
+        deckArrow.setImageTintList(ColorStateList.valueOf(ui.accent()));
+        deckRow.addView(deckArrow, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
         commandDeck.addView(deckRow);
-        TextView deckScenes = ui.soft("Быстрые сценарии JARVIS", R.drawable.ic_bolt);
-        deckScenes.setOnClickListener(v -> showJarvisScenarios());
-        LinearLayout.LayoutParams scenesLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        scenesLp.setMargins(0, ui.dp(8), 0, 0);
-        commandDeck.addView(deckScenes, scenesLp);
-        LinearLayout.LayoutParams deckLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        deckLp.setMargins(0, 0, 0, ui.dp(12));
-        commandDeck.setLayoutParams(deckLp);
         commandDeck.setOnClickListener(v -> openTab(7));
         ui.pressable(commandDeck);
         contentBox.addView(commandDeck);
+        TextView deckScenes = ui.secondary("Быстрые сценарии JARVIS", R.drawable.ic_bolt);
+        deckScenes.setOnClickListener(v -> showJarvisScenarios());
+        LinearLayout.LayoutParams scenesLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scenesLp.setMargins(0, ui.dp(3), 0, ui.dp(4));
+        contentBox.addView(deckScenes, scenesLp);
 
         // ---------- 1. Connected computer hero ----------
         LinearLayout hero = ui.heroCard();
