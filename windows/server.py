@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "9.0.3"
+VERSION = "9.1.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -3058,6 +3058,110 @@ class Handler(BaseHTTPRequestHandler):
                     return self.fail(502, "ПК не смог подключиться к API ИИ: " + str(exc)[:160])
                 note_activity("ИИ через ПК: HTTP " + str(code), ok=200 <= code < 300)
                 return self.send_json(200, {"ok": True, "code": code, "response": text[:2000000]})
+            if parsed.path == "/api/tts":
+                # OpenAI-compatible speech synthesis. Audio is relayed to the phone as
+                # bytes and is never stored on the PC. Keys are never logged.
+                body = json_body(self, 256 * 1024)
+                target = str(body.get("url", "")).strip()
+                parsed_target = urlparse(target)
+                if parsed_target.scheme not in ("http", "https") or not parsed_target.netloc:
+                    return self.fail(400, "Недопустимый адрес озвучки")
+                key = str(body.get("key", "")).strip()
+                payload = body.get("payload")
+                if not isinstance(payload, dict):
+                    return self.fail(400, "Некорректный запрос озвучки")
+                model = str(payload.get("model", "")).strip()
+                voice = str(payload.get("voice", "")).strip()
+                speech = str(payload.get("input", "")).strip()
+                response_format = str(payload.get("response_format", "mp3")).strip().lower()
+                instructions = str(payload.get("instructions", "")).strip()
+                if not model or not voice or not speech:
+                    return self.fail(400, "Укажите модель, голос и текст")
+                if len(model) > 120 or len(voice) > 64:
+                    return self.fail(400, "Слишком длинное имя модели или голоса")
+                if len(speech) > 4096:
+                    return self.fail(400, "Текст для озвучки длиннее 4096 символов")
+                if len(instructions) > 500:
+                    return self.fail(400, "Описание характера голоса длиннее 500 символов")
+                if response_format not in ("mp3", "opus", "aac", "flac", "wav", "pcm"):
+                    return self.fail(400, "Неподдерживаемый формат аудио")
+                try:
+                    speed = float(payload.get("speed", 1.0))
+                except (TypeError, ValueError):
+                    return self.fail(400, "Некорректная скорость голоса")
+                if not 0.25 <= speed <= 4.0:
+                    return self.fail(400, "Скорость голоса должна быть от 0.25 до 4.0")
+                upstream_payload = {
+                    "model": model,
+                    "voice": voice,
+                    "input": speech,
+                    "response_format": response_format,
+                    "speed": speed,
+                }
+                if instructions:
+                    upstream_payload["instructions"] = instructions
+                data = json.dumps(upstream_payload, ensure_ascii=False).encode("utf-8")
+                headers = {
+                    "Content-Type": "application/json",
+                    "Accept": "audio/*",
+                    "User-Agent": "PCRemote/" + VERSION,
+                }
+                if key:
+                    headers["Authorization"] = "Bearer " + key
+                req = urllib.request.Request(target, data=data, method="POST", headers=headers)
+                audio = b""
+                content_type = ""
+                try:
+                    with urllib.request.urlopen(req, timeout=45) as resp:
+                        content_type = str(resp.headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+                        audio = resp.read(8 * 1024 * 1024 + 1)
+                except urllib.error.HTTPError as err:
+                    raw_error = b""
+                    try:
+                        raw_error = err.read(64 * 1024)
+                    except Exception:
+                        pass
+                    message = ""
+                    try:
+                        parsed_error = json.loads(raw_error.decode("utf-8", "replace"))
+                        detail = parsed_error.get("error") if isinstance(parsed_error, dict) else None
+                        if isinstance(detail, dict):
+                            message = str(detail.get("message", ""))
+                        elif isinstance(detail, str):
+                            message = detail
+                        if not message and isinstance(parsed_error, dict):
+                            message = str(parsed_error.get("message", ""))
+                    except Exception:
+                        message = ""
+                    message = " ".join(message.split())[:240]
+                    note_activity("Озвучка через ПК: HTTP " + str(err.code), ok=False)
+                    suffix = ": " + message if message else ""
+                    return self.fail(502, "Сервис озвучки вернул HTTP " + str(err.code) + suffix)
+                except Exception as exc:
+                    note_activity("Озвучка через ПК: нет доступа к API (" + str(exc)[:120] + ")", ok=False)
+                    return self.fail(502, "ПК не смог подключиться к сервису озвучки: " + str(exc)[:160])
+                if len(audio) > 8 * 1024 * 1024:
+                    return self.fail(502, "Сервис озвучки вернул слишком большой файл")
+                if not audio:
+                    return self.fail(502, "Сервис озвучки вернул пустой ответ")
+                if not (content_type.startswith("audio/") or content_type == "application/octet-stream"):
+                    return self.fail(502, "Сервис озвучки вернул ответ, не похожий на аудио")
+                if content_type == "application/octet-stream":
+                    content_type = {
+                        "mp3": "audio/mpeg", "opus": "audio/ogg", "aac": "audio/aac",
+                        "flac": "audio/flac", "wav": "audio/wav", "pcm": "audio/pcm",
+                    }.get(response_format, "audio/mpeg")
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(audio)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                try:
+                    self.wfile.write(audio)
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                    self.close_connection = True
+                return
             if parsed.path == "/api/clientlog":
                 # Diagnostics sent by the Android app (voice errors, crash stack traces).
                 body = json_body(self)

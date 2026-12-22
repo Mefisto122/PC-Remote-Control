@@ -184,12 +184,32 @@ public class ApiClient {
 
     private static String errorMessage(String response, int code) {
         try {
-            String msg = new JSONObject(response).optString("error", "");
+            JSONObject object = new JSONObject(response);
+            Object error = object.opt("error");
+            if (error instanceof JSONObject) {
+                String msg = ((JSONObject) error).optString("message", "");
+                if (!msg.isEmpty()) return msg;
+            } else if (error instanceof String && !((String) error).isEmpty()) {
+                return (String) error;
+            }
+            String msg = object.optString("message", "");
             if (!msg.isEmpty()) return msg;
         } catch (Exception ignored) { }
         if (code == 401) return "Требуется авторизация";
         if (code == 429) return "Слишком много попыток. Подождите минуту.";
         return "HTTP " + code;
+    }
+
+    private static byte[] readLimited(InputStream source, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        if (source == null) return out.toByteArray();
+        byte[] buffer = new byte[32768];
+        int count;
+        while ((count = source.read(buffer)) != -1) {
+            if (out.size() + count > maxBytes) throw new IOException("Ответ сервера слишком большой");
+            out.write(buffer, 0, count);
+        }
+        return out.toByteArray();
     }
 
     public String request(String method, String path, String body, String contentType) throws Exception {
@@ -257,6 +277,74 @@ public class ApiClient {
         } catch (Exception e) {
             connection.disconnect();
             throw e;
+        }
+    }
+
+    /** POSTs JSON to the PC and returns a binary response (JARVIS speech audio). */
+    public byte[] postBytes(String path, JSONObject body, int readTimeoutMs) throws Exception {
+        HttpURLConnection connection = open(path, "POST", 5000, readTimeoutMs);
+        try {
+            connection.setRequestProperty("Accept", "audio/*, application/octet-stream");
+            byte[] bytes = (body == null ? "{}" : body.toString()).getBytes(StandardCharsets.UTF_8);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(bytes);
+            }
+            int code = connection.getResponseCode();
+            InputStream source = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+            byte[] response = readLimited(source, code >= 200 && code < 300 ? 8 * 1024 * 1024 : 256 * 1024);
+            if (source != null) {
+                try { source.close(); } catch (IOException ignored) { }
+            }
+            if (code < 200 || code >= 300) {
+                connection.disconnect();
+                throw new ApiException(code, errorMessage(new String(response, StandardCharsets.UTF_8), code));
+            }
+            return response;
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            connection.disconnect();
+            throw e;
+        }
+    }
+
+    /** Direct HTTPS request to an external speech API, used when the PC proxy is unavailable. */
+    public static byte[] directPostBytes(String target, String bearer, JSONObject body, int readTimeoutMs) throws Exception {
+        URL url = new URL(target);
+        if (!"http".equalsIgnoreCase(url.getProtocol()) && !"https".equalsIgnoreCase(url.getProtocol())) {
+            throw new IOException("Недопустимый адрес API озвучки");
+        }
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setRequestMethod("POST");
+        connection.setConnectTimeout(7000);
+        connection.setReadTimeout(readTimeoutMs);
+        connection.setUseCaches(false);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("Accept", "audio/*, application/octet-stream");
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        if (bearer != null && !bearer.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + bearer);
+        try {
+            byte[] bytes = (body == null ? new JSONObject() : body).toString().getBytes(StandardCharsets.UTF_8);
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(bytes);
+            }
+            int code = connection.getResponseCode();
+            InputStream source = code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream();
+            byte[] response = readLimited(source, code >= 200 && code < 300 ? 8 * 1024 * 1024 : 256 * 1024);
+            if (source != null) {
+                try { source.close(); } catch (IOException ignored) { }
+            }
+            if (code < 200 || code >= 300) {
+                throw new ApiException(code, errorMessage(new String(response, StandardCharsets.UTF_8), code));
+            }
+            return response;
+        } finally {
+            connection.disconnect();
         }
     }
 

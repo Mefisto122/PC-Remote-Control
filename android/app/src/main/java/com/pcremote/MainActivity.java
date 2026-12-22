@@ -19,6 +19,7 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.media.MediaPlayer;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -116,6 +117,7 @@ public class MainActivity extends Activity {
     private final ExecutorService fileIo = Executors.newSingleThreadExecutor();   // long uploads / downloads
     private final ExecutorService moveIo = Executors.newSingleThreadExecutor();   // mouse movement (coalesced)
     private final ExecutorService screenIo = Executors.newSingleThreadExecutor(); // screen frames
+    private final ExecutorService ttsIo = Executors.newCachedThreadPool();        // speech synthesis downloads
     private final AtomicInteger pendingDx = new AtomicInteger(0);
     private final AtomicInteger pendingDy = new AtomicInteger(0);
     private final AtomicBoolean moveScheduled = new AtomicBoolean(false);
@@ -190,6 +192,8 @@ public class MainActivity extends Activity {
     // Voice control
     private VoiceController voice;
     private TextToSpeech tts;
+    private MediaPlayer remoteTtsPlayer;
+    private File remoteTtsFile;
     private volatile boolean ttsReady = false;
     private boolean ttsInitStarted = false;
     private boolean ttsInitFailed = false;
@@ -213,7 +217,9 @@ public class MainActivity extends Activity {
     private long voiceStartedAt = 0;
     private int voiceFastFailures = 0;
     private boolean resumeVoiceAfterDialog = false;
-    private long ttsGeneration = 0;
+    private volatile long ttsGeneration = 0;
+    private long lastRemoteTtsToastAt = 0L;
+    private String lastRemoteTtsToast = "";
     private String lastSpokenText = "";
     private String lastVoiceCommandText = "";
     private final List<String[]> aiHistory = new ArrayList<>();
@@ -464,6 +470,7 @@ public class MainActivity extends Activity {
         stopMonitor();
         stopRelay();
         stopVoice();
+        cancelRemoteTts();
         try { if (tts != null) tts.stop(); } catch (Throwable ignored) { }
         if (voice != null) voice.destroy();
         if (tts != null) {
@@ -474,6 +481,7 @@ public class MainActivity extends Activity {
         fileIo.shutdownNow();
         moveIo.shutdownNow();
         screenIo.shutdownNow();
+        ttsIo.shutdownNow();
         super.onDestroy();
     }
 
@@ -1189,6 +1197,8 @@ public class MainActivity extends Activity {
         aiCard.addView(saveAi);
         body.addView(aiCard);
 
+        addVoiceSettings(body);
+
         body.addView(ui.section("Обновления и приложение"));
         LinearLayout updCard = ui.card();
         final TextView updStatus = ui.text("Версия сервера: " + (serverVersion.isEmpty() ? "—" : serverVersion) + ". Сервер умеет обновляться автоматически.", 12.5f, ui.muted());
@@ -1207,6 +1217,139 @@ public class MainActivity extends Activity {
         updCard.addView(about);
         body.addView(updCard);
         setScreen(root);
+    }
+
+    /** Voice studio: system Android TTS or an OpenAI-compatible natural JARVIS voice. */
+    private void addVoiceSettings(LinearLayout body) {
+        body.addView(ui.section("Голос JARVIS"));
+        LinearLayout card = ui.card();
+        card.addView(ui.text("Выберите системный голос Android или подключите выразительный голос OpenAI. Ключ хранится в настройках телефона и не записывается в журнал. При озвучке через ПК он передаётся вашему серверу только для запроса к выбранному API.", 12.5f, ui.muted()));
+        final boolean[] enabled = {prefs.getBoolean("tts_openai_enabled", false)};
+        card.addView(switchRow("Голос OpenAI", "Естественная речь с выбором тембра и скорости", enabled[0], value -> enabled[0] = value));
+
+        final String[] voiceIds = {"onyx", "echo", "ash", "alloy", "fable", "nova", "shimmer", "coral", "sage", "ballad", "verse"};
+        final String[] voiceLabels = {"Onyx · глубокий", "Echo · спокойный", "Ash · уверенный", "Alloy · универсальный", "Fable · выразительный", "Nova · мягкий", "Shimmer · ясный", "Coral · тёплый", "Sage · расслабленный", "Ballad · бархатный", "Verse · живой"};
+        final String[] selectedVoice = {prefs.getString("tts_voice", "onyx")};
+        card.addView(ui.caption("Тембр голоса"));
+        HorizontalScrollView voiceScroll = new HorizontalScrollView(this);
+        voiceScroll.setHorizontalScrollBarEnabled(false);
+        voiceScroll.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout voiceRow = ui.row();
+        voiceRow.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        voiceScroll.addView(voiceRow);
+        final List<TextView> voiceChips = new ArrayList<>();
+        final Runnable paintVoices = new Runnable() {
+            @Override public void run() {
+                for (int i = 0; i < voiceChips.size(); i++) {
+                    TextView chip = voiceChips.get(i);
+                    boolean active = voiceIds[i].equals(selectedVoice[0]);
+                    chip.setTextColor(active ? ui.accent() : ui.text());
+                    chip.setBackground(active ? ui.rounded(ui.accentSoft(), 18, ui.accent(), 2) : ui.ripple(ui.surface2(), 18, ui.border()));
+                }
+            }
+        };
+        for (int i = 0; i < voiceIds.length; i++) {
+            final int index = i;
+            TextView chip = ui.chip(voiceLabels[i], 0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, ui.dp(2), ui.dp(8), ui.dp(6));
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(v -> {
+                selectedVoice[0] = voiceIds[index];
+                paintVoices.run();
+                ui.popIn(v);
+            });
+            voiceChips.add(chip);
+            voiceRow.addView(chip);
+        }
+        paintVoices.run();
+        card.addView(voiceScroll);
+
+        final String defaultTtsUrl = "https://api.openai.com/v1/audio/speech";
+        final String defaultInstructions = "Спокойный, уверенный и интеллигентный дворецкий. Низкий тёплый тембр, лёгкая ирония, размеренная речь.";
+        final EditText ttsUrl = ui.edit(defaultTtsUrl, prefs.getString("tts_url", defaultTtsUrl), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        final EditText ttsModel = ui.edit("gpt-4o-mini-tts или tts-1", prefs.getString("tts_model", "gpt-4o-mini-tts"), InputType.TYPE_CLASS_TEXT);
+        final EditText ttsKey = ui.edit("Ключ TTS (пусто — использовать ключ ИИ)", prefs.getString("tts_key", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText ttsInstructions = ui.edit("Характер и манера речи", prefs.getString("tts_instructions", defaultInstructions), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        ttsInstructions.setMaxLines(4);
+        card.addView(ui.caption("Адрес API озвучки")); card.addView(ttsUrl);
+        card.addView(ui.caption("Модель")); card.addView(ttsModel);
+        card.addView(ui.caption("API-ключ (необязательно)")); card.addView(ttsKey);
+        card.addView(ui.caption("Характер голоса (для gpt-4o-mini-tts)")); card.addView(ttsInstructions);
+
+        final int[] speed = {Math.max(50, Math.min(150, Math.round(prefs.getFloat("tts_speed", 1f) * 100f)))};
+        final TextView speedLabel = ui.text("", 12.5f, ui.accent());
+        final Runnable paintSpeed = () -> speedLabel.setText(String.format(Locale.US, "Скорость речи: %.2f×", speed[0] / 100f));
+        paintSpeed.run();
+        card.addView(speedLabel);
+        SeekBar speedBar = new SeekBar(this);
+        speedBar.setMax(100);
+        speedBar.setProgress(speed[0] - 50);
+        speedBar.setProgressTintList(ColorStateList.valueOf(ui.accent()));
+        speedBar.setThumbTintList(ColorStateList.valueOf(ui.accent()));
+        speedBar.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
+        speedBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int value, boolean fromUser) { speed[0] = value + 50; paintSpeed.run(); }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        card.addView(speedBar);
+
+        final boolean[] viaPc = {prefs.getBoolean("tts_via_pc", true)};
+        card.addView(switchRow("Озвучка через ПК", "Сервер получает аудио и передаёт его телефону, если сеть блокирует API", viaPc[0], value -> viaPc[0] = value));
+        final TextView status = ui.text("", 12.5f, ui.accent());
+        status.setPadding(0, ui.dp(6), 0, ui.dp(4));
+        updateVoiceSettingsStatus(status);
+        card.addView(status);
+
+        final Runnable saveVoice = () -> {
+            float speedValue = Math.max(0.5f, Math.min(1.5f, speed[0] / 100f));
+            prefs.edit()
+                    .putBoolean("tts_openai_enabled", enabled[0])
+                    .putString("tts_url", ttsUrl.getText().toString().trim().isEmpty() ? defaultTtsUrl : ttsUrl.getText().toString().trim())
+                    .putString("tts_model", ttsModel.getText().toString().trim())
+                    .putString("tts_key", ttsKey.getText().toString().trim())
+                    .putString("tts_instructions", ttsInstructions.getText().toString().trim())
+                    .putString("tts_voice", selectedVoice[0])
+                    .putFloat("tts_speed", speedValue)
+                    .putBoolean("tts_via_pc", viaPc[0])
+                    .apply();
+            updateVoiceSettingsStatus(status);
+        };
+        TextView saveVoiceButton = ui.secondary("Сохранить голос", R.drawable.ic_check);
+        saveVoiceButton.setOnClickListener(v -> {
+            saveVoice.run();
+            Toast.makeText(this, openAiTtsConfigured() ? "Голос JARVIS сохранён" : "Настройки сохранены", Toast.LENGTH_SHORT).show();
+        });
+        TextView testVoice = ui.primary("Проверить звучание", R.drawable.ic_play);
+        testVoice.setOnClickListener(v -> {
+            saveVoice.run();
+            if (!openAiTtsConfigured()) {
+                Toast.makeText(this, "Включите голос OpenAI и укажите модель, адрес и ключ", Toast.LENGTH_LONG).show();
+                return;
+            }
+            speakReply("Здравствуйте, сэр. Это тестовый голос JARVIS.", true);
+        });
+        LinearLayout actions = ui.row();
+        ui.addWeighted(actions, saveVoiceButton, 1f);
+        ui.addWeighted(actions, testVoice, 1.2f);
+        card.addView(actions);
+        card.addView(ui.text("Если сервис озвучки временно недоступен, JARVIS автоматически ответит системным голосом Android.", 12f, ui.muted()));
+        body.addView(card);
+    }
+
+    private void updateVoiceSettingsStatus(TextView status) {
+        if (status == null) return;
+        if (!prefs.getBoolean("tts_openai_enabled", false)) {
+            status.setText("Сейчас: системный голос Android");
+            status.setTextColor(ui.muted());
+        } else if (!openAiTtsConfigured()) {
+            status.setText("Голос OpenAI включён, но не хватает модели, адреса или ключа");
+            status.setTextColor(ui.warning());
+        } else {
+            status.setText(String.format(Locale.US, "Сейчас: OpenAI · %s · %.2f×", prefs.getString("tts_voice", "onyx"), prefs.getFloat("tts_speed", 1f)));
+            status.setTextColor(ui.accent());
+        }
     }
 
     private void showSettingsLegacy() {
@@ -3572,6 +3715,7 @@ public class MainActivity extends Activity {
         ttsGeneration++;
         ttsSpeaking = false;
         pendingSpeech = "";
+        cancelRemoteTts();
         try { if (tts != null) tts.stop(); } catch (Throwable ignored) { }
         setCoreState(autoRestartVoice || wakeListening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
         if (voiceStateView != null) {
@@ -4003,21 +4147,56 @@ public class MainActivity extends Activity {
         });
     }
 
+    private String ttsApiKey() {
+        String own = prefs.getString("tts_key", "").trim();
+        return own.isEmpty() ? prefs.getString("ai_key", "").trim() : own;
+    }
+
+    private boolean openAiTtsConfigured() {
+        return prefs.getBoolean("tts_openai_enabled", false)
+                && !prefs.getString("tts_url", "").trim().isEmpty()
+                && !prefs.getString("tts_model", "").trim().isEmpty()
+                && !ttsApiKey().isEmpty();
+    }
+
     private void speakReply(String text) {
+        speakReply(text, false);
+    }
+
+    private void speakReply(String text, boolean force) {
         if (text == null || text.isEmpty()) return;
-        if (!prefs.getBoolean("voice_speak", true)) return;
+        if (!force && !prefs.getBoolean("voice_speak", true)) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            uiHandler.post(() -> speakReply(text, force));
+            return;
+        }
         String toSay = text.endsWith(".") || text.endsWith("!") || text.endsWith("?") ? text : text + ".";
         lastSpokenText = toSay;
         // Never listen to our own voice: stop the microphone before speaking.
         if (voice != null && voiceListening) {
             try { voice.abort(); } catch (Throwable ignored) { }
         }
+        cancelRemoteTts();
+        try { if (tts != null) tts.stop(); } catch (Throwable ignored) { }
+        if (openAiTtsConfigured()) {
+            speakOpenAi(toSay);
+        } else {
+            speakSystem(toSay);
+        }
+    }
+
+    /** Speaks with Android TextToSpeech. Also used as a safe fallback after a remote TTS error. */
+    private void speakSystem(String toSay) {
+        if (toSay == null || toSay.isEmpty()) return;
         if (tts == null) initTts();
         if (!ttsReady) {
             if (!ttsInitFailed) {
                 pendingSpeech = toSay;
                 ttsSpeaking = true;
                 setCoreState(JarvisCoreView.STATE_SPEAKING);
+            } else {
+                ttsSpeaking = false;
+                setCoreState(autoRestartVoice || wakeListening ? JarvisCoreView.STATE_LISTENING : JarvisCoreView.STATE_IDLE);
             }
             return;
         }
@@ -4030,6 +4209,137 @@ public class MainActivity extends Activity {
             ttsSpeaking = false;
             reportClientLog("TTS_SPEAK " + stackTrace(e));
         }
+    }
+
+    /** Requests natural speech audio, then plays it with MediaPlayer on the UI thread. */
+    private void speakOpenAi(final String toSay) {
+        ttsGeneration++;
+        final long generation = ttsGeneration;
+        pendingSpeech = "";
+        ttsSpeaking = true;
+        setCoreState(JarvisCoreView.STATE_SPEAKING);
+        ttsIo.execute(() -> {
+            try {
+                byte[] audio = requestOpenAiSpeech(toSay);
+                if (generation != ttsGeneration) return;
+                File file = new File(getCacheDir(), "jarvis-tts-" + generation + ".mp3");
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(audio);
+                }
+                if (generation != ttsGeneration) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                    return;
+                }
+                postUi(() -> playRemoteTts(file, generation, toSay));
+            } catch (Throwable error) {
+                if (generation != ttsGeneration) return;
+                final String message = ApiClient.friendlyError(error);
+                reportClientLog("TTS_REMOTE " + message);
+                postUi(() -> fallbackRemoteTts(generation, toSay, message));
+            }
+        });
+    }
+
+    private byte[] requestOpenAiSpeech(String text) throws Exception {
+        String url = prefs.getString("tts_url", "https://api.openai.com/v1/audio/speech").trim();
+        String key = ttsApiKey();
+        String model = prefs.getString("tts_model", "gpt-4o-mini-tts").trim();
+        String voice = prefs.getString("tts_voice", "onyx").trim();
+        float speed = Math.max(0.25f, Math.min(4f, prefs.getFloat("tts_speed", 1f)));
+        String instructions = prefs.getString("tts_instructions", "").trim();
+        JSONObject payload = new JSONObject()
+                .put("model", model)
+                .put("voice", voice)
+                .put("input", text.length() > 4096 ? text.substring(0, 4096) : text)
+                .put("response_format", "mp3")
+                .put("speed", speed);
+        if (!instructions.isEmpty() && model.toLowerCase(Locale.ROOT).contains("gpt-4o-mini-tts")) {
+            payload.put("instructions", instructions.length() > 500 ? instructions.substring(0, 500) : instructions);
+        }
+        if (prefs.getBoolean("tts_via_pc", true) && client != null) {
+            try {
+                JSONObject proxyBody = new JSONObject().put("url", url).put("key", key).put("payload", payload);
+                return client.postBytes("/api/tts", proxyBody, 60000);
+            } catch (Throwable error) {
+                reportClientLog("TTS_PROXY " + ApiClient.friendlyError(error));
+            }
+        }
+        return ApiClient.directPostBytes(url, key, payload, 60000);
+    }
+
+    private void playRemoteTts(File file, long generation, String toSay) {
+        if (destroyed || generation != ttsGeneration) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            return;
+        }
+        releaseRemoteTts();
+        try {
+            MediaPlayer player = new MediaPlayer();
+            remoteTtsPlayer = player;
+            remoteTtsFile = file;
+            android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+            player.setAudioAttributes(attrs);
+            player.setDataSource(file.getAbsolutePath());
+            player.setOnPreparedListener(mp -> {
+                if (destroyed || generation != ttsGeneration || remoteTtsPlayer != mp) return;
+                try { mp.start(); } catch (Throwable error) { remotePlaybackFailed(generation, toSay, "запуск: " + error.getMessage()); }
+            });
+            player.setOnCompletionListener(mp -> {
+                if (generation != ttsGeneration) return;
+                releaseRemoteTts();
+                onTtsFinished("pc-" + generation);
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                remotePlaybackFailed(generation, toSay, "код " + what + "/" + extra);
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Throwable error) {
+            remotePlaybackFailed(generation, toSay, error.getMessage() == null ? error.toString() : error.getMessage());
+        }
+    }
+
+    private void remotePlaybackFailed(long generation, String toSay, String detail) {
+        if (generation != ttsGeneration) return;
+        reportClientLog("TTS_PLAY " + detail);
+        fallbackRemoteTts(generation, toSay, "Не удалось воспроизвести аудио");
+    }
+
+    /** Never leave JARVIS silent: report a remote TTS failure once and speak through Android TTS. */
+    private void fallbackRemoteTts(long generation, String toSay, String message) {
+        if (destroyed || generation != ttsGeneration) return;
+        releaseRemoteTts();
+        long now = SystemClock.elapsedRealtime();
+        if (!message.equals(lastRemoteTtsToast) || now - lastRemoteTtsToastAt > 45000L) {
+            String shortMessage = message.length() > 150 ? message.substring(0, 150) : message;
+            Toast.makeText(this, "Голос OpenAI недоступен: " + shortMessage + ". Включён системный голос.", Toast.LENGTH_LONG).show();
+            lastRemoteTtsToast = message;
+            lastRemoteTtsToastAt = now;
+        }
+        speakSystem(toSay);
+    }
+
+    private void releaseRemoteTts() {
+        if (remoteTtsPlayer != null) {
+            try { remoteTtsPlayer.stop(); } catch (Throwable ignored) { }
+            try { remoteTtsPlayer.reset(); } catch (Throwable ignored) { }
+            try { remoteTtsPlayer.release(); } catch (Throwable ignored) { }
+            remoteTtsPlayer = null;
+        }
+        if (remoteTtsFile != null) {
+            //noinspection ResultOfMethodCallIgnored
+            remoteTtsFile.delete();
+            remoteTtsFile = null;
+        }
+    }
+
+    private void cancelRemoteTts() {
+        releaseRemoteTts();
     }
 
     private static final String AI_SYSTEM_PROMPT =
