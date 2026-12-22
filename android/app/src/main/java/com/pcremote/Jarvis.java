@@ -534,7 +534,7 @@ public class Jarvis {
 
     private static String monitorSelector(String t) {
         if (t.contains("основн") || t.contains("главн")) return "primary";
-        if (t.contains("втор") || t.contains("дополнит")) return "secondary";
+        if (t.contains("дополнит")) return "secondary";
         if (t.contains("предыдущ")) return "prev";
         if (t.contains("следующ") || t.contains("друг") || t.contains("соседн")) return "next";
         String num = firstGroup(t, "(?:монитор|экран|дисплей)\\s*(\\d{1,2})\\b");
@@ -559,6 +559,7 @@ public class Jarvis {
     private Step parseWindowMove(String original, String t, ContextState ctx, Plan plan) {
         boolean mentionsMonitor = t.contains("монитор") || t.contains("дисплей")
                 || has(t, "на\\s+(?:друг|втор|перв|след|пред|сосед|основн|лев|прав|дополн|\\d)[а-я0-9]*\\s+экран")
+                || has(t, "^(?:перенеси|перемести|выведи|перекинь|отправь|перетащи|подвинь).*\\sна\\s+(?:перв|втор|трет|четверт|друг|след|пред|сосед|основн|дополн)[а-я0-9]*(?:\\s|$)")
                 || has(t, "на\\s+экран\\b");
         boolean half = has(t, "(на\\s+)?(левую|правую)\\s+(половину|часть)|пол экрана");
         if (!mentionsMonitor && !half) return null;

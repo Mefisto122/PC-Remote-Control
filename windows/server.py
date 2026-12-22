@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "9.0.0"
+VERSION = "9.0.1"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -2255,10 +2255,14 @@ class WebRemoteAccess:
     """
 
     URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.I)
-    # Free localhost.run tunnels use a generated *.lhr.life hostname. Documentation
+    # Free localhost.run tunnels currently use a generated hostname directly under
+    # *.localhost.run (older accounts used *.lhr.life / *.lhr.run). Documentation
     # links in the SSH banner also contain localhost.run and must not be mistaken
     # for the tunnel URL.
-    SSH_URL_RE = re.compile(r"https://[a-z0-9-]+\.lhr\.life", re.I)
+    SSH_URL_RE = re.compile(
+        r"https://[a-z0-9][a-z0-9.-]*\.(?:localhost\.run|lhr\.life|lhr\.run)",
+        re.I,
+    )
     ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
     def __init__(self) -> None:
@@ -2384,6 +2388,32 @@ class WebRemoteAccess:
             "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         }
 
+    def _start_startup_watchdog(self, process: subprocess.Popen, timeout: float) -> None:
+        """Stop a provider that accepted the connection but never became reachable."""
+        def watch() -> None:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if self._stopping or self._process is not process or self._state == "online":
+                        return
+                if process.poll() is not None:
+                    return
+                time.sleep(0.5)
+            with self._lock:
+                still_current = self._process is process and self._state != "online" and not self._stopping
+            if not still_current or process.poll() is not None:
+                return
+            try:
+                process.terminate()
+                process.wait(timeout=3)
+            except Exception:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+
+        threading.Thread(target=watch, name="web-remote-watchdog", daemon=True).start()
+
     def _run_cloudflare(self) -> None:
         if not self._valid_binary():
             self._set("downloading", "Загружаю компонент защищённого туннеля…")
@@ -2402,6 +2432,7 @@ class WebRemoteAccess:
         process = subprocess.Popen(command, **self._popen_kwargs())
         with self._lock:
             self._process = process
+        self._start_startup_watchdog(process, 50.0)
         if process.stderr is None:
             raise RuntimeError("Не удалось открыть журнал туннеля")
         for raw_line in process.stderr:
@@ -2484,6 +2515,7 @@ class WebRemoteAccess:
         process = subprocess.Popen(command, **self._popen_kwargs())
         with self._lock:
             self._process = process
+        self._start_startup_watchdog(process, 40.0)
         if process.stderr is None:
             raise RuntimeError("Не удалось открыть журнал резервного туннеля")
         for raw_line in process.stderr:

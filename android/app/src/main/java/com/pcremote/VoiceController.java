@@ -137,12 +137,16 @@ public class VoiceController implements RecognitionListener {
             intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.getPackageName());
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
+            // Google SpeechRecognizer has no official mute option. Briefly mute the
+            // system streams it uses for its start beep, then restore exact volumes.
+            RecognizerChimeSilencer.silence(context, 950L);
             recognizer.startListening(intent);
             lastStartAt = SystemClock.elapsedRealtime();
             starting = false;
             setListening(true, gen);
         } catch (Throwable e) {
             starting = false;
+            RecognizerChimeSilencer.restore(context);
             resetRecognizer();
             setListening(false, gen);
             safeError("Не удалось запустить распознавание речи", true);
@@ -152,6 +156,7 @@ public class VoiceController implements RecognitionListener {
     public void stop() {
         handler.removeCallbacks(delayedStart);
         if (destroyed) return;
+        RecognizerChimeSilencer.restore(context);
         handler.post(new Runnable() {
             @Override public void run() {
                 try {
@@ -166,6 +171,7 @@ public class VoiceController implements RecognitionListener {
     /** Cancels listening and forgets any late callbacks from the current session. */
     public void abort() {
         handler.removeCallbacks(delayedStart);
+        RecognizerChimeSilencer.restore(context);
         generation++;
         handler.post(new Runnable() {
             @Override public void run() {
@@ -183,6 +189,7 @@ public class VoiceController implements RecognitionListener {
         destroyed = true;
         generation++;
         handler.removeCallbacks(delayedStart);
+        RecognizerChimeSilencer.restore(context);
         handler.post(new Runnable() {
             @Override public void run() {
                 resetRecognizer();

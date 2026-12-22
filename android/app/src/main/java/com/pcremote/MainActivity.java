@@ -459,6 +459,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        RecognizerChimeSilencer.restore(this);
         resumeVoiceOnReturn = false;
         stopMonitor();
         stopRelay();
@@ -2657,13 +2658,6 @@ public class MainActivity extends Activity {
             startDashboardPolling();
             prepareSlide(direction);
             ui.animateIn(contentBox);
-            // Wake word «Джарвис» also works on the home screen (not only on the Voice tab).
-            if (prefs.getBoolean("wake_enabled", false) && client != null && !ttsSpeaking) {
-                autoRestartVoice = true;
-                uiHandler.postDelayed(() -> {
-                    if (homeMode && voiceScreenActive() && !voiceListening) startVoice();
-                }, 900);
-            }
             return;
         }
         LinearLayout head = ui.row();
@@ -3718,7 +3712,9 @@ public class MainActivity extends Activity {
                             scheduleVoiceRestart();
                             return;
                         }
-                        if (homeMode && !wakeListening && wakeWordEnd(text.toLowerCase(Locale.ROOT)) < 0) {
+                        boolean needWake = homeMode && !wakeListening;
+                        text = chooseVoiceCandidate(text, alternatives, needWake);
+                        if (needWake && wakeWordEnd(text.toLowerCase(Locale.ROOT)) < 0) {
                             // Passive wake listening on the home screen: ordinary speech is ignored.
                             diagVoice("VOICE_IGNORED (no wake word, home)");
                             scheduleVoiceRestart(300);
@@ -3817,6 +3813,7 @@ public class MainActivity extends Activity {
         if (voice != null) voice.stop();
         resumeVoiceAfterDialog = prefs.getBoolean("voice_continuous", false) && autoRestartVoice;
         try {
+            RecognizerChimeSilencer.silence(this, 1800L);
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU");
@@ -3825,6 +3822,7 @@ public class MainActivity extends Activity {
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
             startActivityForResult(intent, VOICE_DIALOG);
         } catch (Exception e) {
+            RecognizerChimeSilencer.restore(this);
             resumeVoiceAfterDialog = false;
             if (voiceStateView != null) {
                 voiceStateView.setText("Системный голосовой ввод недоступен на устройстве");
@@ -3834,6 +3832,7 @@ public class MainActivity extends Activity {
     }
 
     private void onSystemVoiceResult(Intent data) {
+        RecognizerChimeSilencer.restore(this);
         String text = "";
         if (data != null) {
             ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
@@ -4128,7 +4127,11 @@ public class MainActivity extends Activity {
         // react to ordinary speech and short "джарви" fragments. Optional polite prefixes
         // are accepted, but the wake word itself must end at a real word boundary.
         String[] prefixes = {"эй ", "эй, ", "слушай ", "окей ", "привет "};
-        String[] variants = {"джарвис", "джарвисс", "джарвиз", "жарвис", "джервис", "jarvis"};
+        String[] variants = {
+                "джарвис", "джарвисс", "джарвиз", "жарвис", "джервис", "jarvis",
+                // Frequent Russian recognizer substitutions for the wake word.
+                "гемини", "гэмини", "джемини", "жемини", "gemini"
+        };
         for (String prefix : prefixes) {
             if (s.startsWith(prefix)) {
                 s = s.substring(prefix.length());
@@ -4143,6 +4146,60 @@ public class MainActivity extends Activity {
             if (!Character.isLetterOrDigit(next)) return offset + v.length();
         }
         return -1;
+    }
+
+    /** Chooses the recognizer hypothesis that produces the most useful JARVIS command. */
+    private static String chooseVoiceCandidate(String primary, List<String> alternatives, boolean requireWake) {
+        String best = primary;
+        int bestScore = voiceCandidateScore(primary, requireWake);
+        if (alternatives != null) {
+            for (String alternative : alternatives) {
+                int score = voiceCandidateScore(alternative, requireWake);
+                if (score > bestScore) {
+                    best = alternative;
+                    bestScore = score;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static int voiceCandidateScore(String candidate, boolean requireWake) {
+        if (candidate == null || candidate.trim().isEmpty()) return -10000;
+        String trimmed = candidate.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT).replace('ё', 'е');
+        int wakeEnd = wakeWordEnd(lower);
+        if (requireWake && wakeEnd < 0) return -10000;
+        String phrase = wakeEnd >= 0 && wakeEnd <= trimmed.length() ? trimmed.substring(wakeEnd).trim() : trimmed;
+        phrase = VoiceCommands.repairRecognizedPhrase(phrase);
+        if (phrase.isEmpty()) return wakeEnd >= 0 ? 20 : -1000;
+        int score = 0;
+        try {
+            Jarvis.Plan plan = new Jarvis().parse(phrase, new Jarvis.ContextState());
+            if (!plan.steps.isEmpty()) score += 120 + Math.min(40, plan.steps.size() * 10);
+            else if (plan.clarification != null && !plan.clarification.isEmpty()
+                    && !plan.clarification.startsWith("Не понял")) score += 70;
+            else if (plan.reply != null && !plan.reply.isEmpty() && !plan.reply.contains("Не понял")) score += 60;
+            else score -= 50;
+        } catch (Throwable ignored) {
+            score -= 40;
+        }
+        String low = phrase.toLowerCase(Locale.ROOT);
+        String[] hints = {"открой", "запусти", "включи", "выключи", "закрой", "перенеси", "покажи",
+                "найди", "напиши", "нажми", "сделай", "поставь", "громче", "тише", "пауза", "монитор",
+                "экран", "музык", "телеграм", "браузер", "сайт", "файл", "окно"};
+        for (String hint : hints) if (low.contains(hint)) score += 6;
+        return score;
+    }
+
+    /** Asks the user to repeat instead of dropping a misheard command. */
+    private void promptVoiceRetry() {
+        wakeListening = true;
+        String reply = "Не расслышал команду. Повторите, пожалуйста.";
+        voiceOut(reply, ui.accent());
+        setJarvisState("Слушаю команду…", ui.accent());
+        speakReply(reply);
+        if (!ttsSpeaking) scheduleVoiceRestart(450);
     }
 
     /** Sends diagnostics (voice errors, crash stack traces) to the PC server activity log. */
@@ -4209,6 +4266,7 @@ public class MainActivity extends Activity {
             if (!ttsSpeaking) scheduleVoiceRestart(300);
             return;
         }
+        phrase = VoiceCommands.repairRecognizedPhrase(phrase);
         wakeListening = false;
         // Pending confirmation: "подтверждаю" / "отмена".
         if (pendingPlan != null) {
@@ -4238,15 +4296,22 @@ public class MainActivity extends Activity {
             return;
         }
         setJarvisState("Думаю…", ui.accent());
-        // AI-first: when an AI assistant is configured, every phrase goes to it;
-        // the built-in Jarvis planner stays as an instant fallback when AI is off or unreachable.
-        if (aiConfigured()) {
+        // Deterministic commands run immediately. A broken or blocked AI provider must not
+        // delay simple commands such as "открой Telegram" or "сделай тише". Only phrases
+        // the local planner does not recognise are sent to the configured AI assistant.
+        Jarvis.Plan localPlan = parseSafely(phrase);
+        boolean localUnknown = localPlan.steps.isEmpty()
+                && (localPlan.clarification == null || localPlan.clarification.startsWith("Не понял"));
+        if (aiConfigured() && localUnknown) {
             voiceOut("«" + text + "» → думаю…", ui.muted());
             askAi(phrase, fromVoice, true);
             return;
         }
-        Jarvis.Plan plan = parseSafely(phrase);
-        executeJarvisPlan(plan, fromVoice, text, false);
+        if (localUnknown && fromVoice) {
+            promptVoiceRetry();
+            return;
+        }
+        executeJarvisPlan(localPlan, fromVoice, text, false);
     }
 
     /** Runs the local planner and converts any unexpected failure into a spoken message. */
@@ -4876,7 +4941,14 @@ public class MainActivity extends Activity {
                     if (fallbackToRules) {
                         // The planner must never crash the background thread: any failure becomes a plan.
                         final Jarvis.Plan rulePlan = parseSafely(phrase);
-                        if (rulePlan.steps.isEmpty() && rulePlan.clarification.isEmpty()) {
+                        boolean ruleUnknown = rulePlan.steps.isEmpty()
+                                && (rulePlan.clarification == null || rulePlan.clarification.isEmpty()
+                                || rulePlan.clarification.startsWith("Не понял"));
+                        if (ruleUnknown && fromVoice) {
+                            postUi(() -> promptVoiceRetry());
+                            return;
+                        }
+                        if (ruleUnknown) {
                             String reply = rulePlan.reply == null ? "" : rulePlan.reply;
                             if (reply.isEmpty() || reply.contains("Не понял")) {
                                 rulePlan.reply = "ИИ-помощник недоступен: " + msg + ". Проверьте адрес API, модель и ключ в Настройках → ИИ-помощник.";
@@ -5277,7 +5349,7 @@ public class MainActivity extends Activity {
         contentBox.addView(ui.section("Настройки JARVIS"));
         LinearLayout opts = ui.card();
         wakeWordSwitch = addSwitchRow(opts, "Активация словом «Джарвис»",
-                "Микрофон ждёт точную фразу «Джарвис», затем слушает команду",
+                "После нажатия «Слушать JARVIS» микрофон ждёт фразу «Джарвис», затем слушает команду",
                 prefs.getBoolean("wake_enabled", false), value -> {
                     prefs.edit().putBoolean("wake_enabled", value).apply();
                     if (value) {
@@ -5298,6 +5370,11 @@ public class MainActivity extends Activity {
                 });
         opts.addView(ui.divider());
         voiceSpeakSwitch = addSwitchRow(opts, "Голосовой ответ", "JARVIS озвучивает ответы через динамик телефона", prefs.getBoolean("voice_speak", true), value -> prefs.edit().putBoolean("voice_speak", value).apply());
+        opts.addView(ui.divider());
+        addSwitchRow(opts, "Без звука Google при запуске",
+                "На короткое время глушит системный сигнал распознавания и затем возвращает громкость",
+                prefs.getBoolean("mute_google_chime", true),
+                value -> prefs.edit().putBoolean("mute_google_chime", value).apply());
         opts.addView(ui.divider());
         aiSwitch = addSwitchRow(opts, "ИИ-агент",
                 aiHasConfig() ? "Свободная речь, контекст диалога и голосовые ответы" : "Сначала укажите API, модель и ключ в настройках",
@@ -5357,10 +5434,6 @@ public class MainActivity extends Activity {
 
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
         if (prefs.getBoolean("voice_speak", true)) initTts();
-        if (prefs.getBoolean("wake_enabled", false) && client != null && !voiceListening && !ttsSpeaking) {
-            autoRestartVoice = true;
-            uiHandler.postDelayed(() -> { if (screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) startVoice(); }, 500);
-        }
     }
 
     private void buildVoiceTabLegacy() {
@@ -6215,7 +6288,11 @@ public class MainActivity extends Activity {
                 box.setBackground(ui.rounded(primary ? ui.accentSoft() : ui.surface2(), 14, ui.border(), 1));
                 box.addView(ui.bold("Монитор " + mo.optInt("index", i + 1), 14, ui.text()));
                 box.addView(ui.text(mo.optInt("width") + "×" + mo.optInt("height"), 12, ui.muted()));
-                box.addView(ui.text(primary ? "основной" : "дополнительный", 11.5f, primary ? ui.accent() : ui.muted()));
+                String device = mo.optString("name", "");
+                int displayAt = device.toUpperCase(Locale.ROOT).lastIndexOf("DISPLAY");
+                if (displayAt >= 0) device = " · " + device.substring(displayAt);
+                else device = "";
+                box.addView(ui.text((primary ? "основной" : "дополнительный") + device, 11.5f, primary ? ui.accent() : ui.muted()));
                 ui.addWeighted(schemeRow, box, 1f);
             }
             scheme.addView(schemeRow);
@@ -6605,6 +6682,7 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == VOICE_DIALOG) {
+            RecognizerChimeSilencer.restore(this);
             if (resultCode == RESULT_OK) onSystemVoiceResult(data);
             else if (resumeVoiceAfterDialog && voiceScreenActive()) {
                 autoRestartVoice = true;

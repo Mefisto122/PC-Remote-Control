@@ -48,6 +48,93 @@ public class VoiceCommands {
         return text.replaceAll("\\s+", " ").trim();
     }
 
+    private static final String[] COMMAND_VERBS = {
+            "открой", "запусти", "включи", "выключи", "закрой", "перенеси", "перемести",
+            "выведи", "сверни", "разверни", "покажи", "найди", "напиши", "напечатай",
+            "нажми", "сделай", "поставь", "заблокируй", "разблокируй", "громче", "тише",
+            "пауза", "продолжи", "переключись", "усыпи", "разбуди", "выключи", "перезагрузи"
+    };
+
+    private static int editDistance(String a, String b) {
+        int[] previous = new int[b.length() + 1];
+        int[] current = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) previous[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            current[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                current[j] = Math.min(Math.min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
+            }
+            int[] swap = previous;
+            previous = current;
+            current = swap;
+        }
+        return previous[b.length()];
+    }
+
+    private static String closestCommandVerb(String token) {
+        String clean = normalize(token);
+        if (clean.isEmpty()) return null;
+        if (clean.equals("громко") || clean.equals("погромче") || clean.equals("громчее")) return "громче";
+        if (clean.equals("тихо") || clean.equals("потише") || clean.equals("тишее")) return "тише";
+        String best = null;
+        int bestDistance = 99;
+        for (String verb : COMMAND_VERBS) {
+            if (clean.equals(verb)) return verb;
+            int allowed = verb.length() >= 7 ? 2 : 1;
+            if (Math.abs(clean.length() - verb.length()) > allowed) continue;
+            int distance = editDistance(clean, verb);
+            if (distance <= allowed && distance < bestDistance) {
+                best = verb;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Repairs the most common speech-recognition errors at the start of a command:
+     * "от крой", "окрой", "в ключи", "вы ключи", "пе ре не си".
+     * The rest of the phrase is preserved verbatim, including text after "напиши".
+     */
+    public static String repairRecognizedPhrase(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim().replaceAll("\\s+", " ");
+        if (trimmed.isEmpty()) return "";
+        String[] parts = trimmed.split(" ");
+        int start = 0;
+        while (start < parts.length - 1) {
+            String word = normalize(parts[start]);
+            if (!(word.equals("пожалуйста") || word.equals("слушай") || word.equals("давай") || word.equals("мне"))) break;
+            start++;
+        }
+        List<String> words = new ArrayList<>();
+        for (int i = start; i < parts.length; i++) if (!parts[i].isEmpty()) words.add(parts[i]);
+        if (words.isEmpty()) return trimmed;
+        int maxTake = Math.min(5, words.size());
+        // First prefer an exact verb after rejoining split words ("пе ре не си").
+        for (int take = 1; take <= maxTake; take++) {
+            StringBuilder joined = new StringBuilder();
+            for (int i = 0; i < take; i++) joined.append(words.get(i));
+            String verb = closestCommandVerb(joined.toString());
+            if (verb == null || !normalize(joined.toString()).equals(verb)) continue;
+            StringBuilder repaired = new StringBuilder(verb);
+            for (int i = take; i < words.size(); i++) repaired.append(' ').append(words.get(i));
+            return repaired.toString();
+        }
+        // No exact match: accept one/two misheard letters, preferring the longest prefix.
+        for (int take = maxTake; take >= 1; take--) {
+            StringBuilder joined = new StringBuilder();
+            for (int i = 0; i < take; i++) joined.append(words.get(i));
+            String verb = closestCommandVerb(joined.toString());
+            if (verb == null) continue;
+            StringBuilder repaired = new StringBuilder(verb);
+            for (int i = take; i < words.size(); i++) repaired.append(' ').append(words.get(i));
+            return repaired.toString();
+        }
+        return trimmed;
+    }
+
     /** Extracts the song / artist / album name from a music request; empty when it is generic. */
     private static String songQuery(String t) {
         String s = t;
@@ -373,6 +460,10 @@ public class VoiceCommands {
         Matcher openAny = Pattern.compile("^(?:открой|открыть|запусти|запустить|включи|включить|покажи)\\s+(?:мне\\s+)?(?:приложение\\s+|программу\\s+)?(.+)$").matcher(t);
         if (openAny.matches()) {
             String name = openAny.group(1).trim();
+            // Web assistants do not normally have a Windows Start Menu entry.
+            if (name.matches(".*(?:гемини|гэмини|джемини|gemini).*")) {
+                return new Command("app", "web_open", "Открыть Gemini", false, 1, "https://gemini.google.com");
+            }
             if (name.startsWith("сайт") || name.startsWith("страниц")) {
                 String site = name.replaceFirst("^(сайт|страниц[ау])\\s*", "").trim();
                 if (site.contains("вконтакте") || site.equals("вк") || site.equals("vk")) site = "https://vk.com";

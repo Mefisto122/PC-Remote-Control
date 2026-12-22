@@ -137,8 +137,14 @@ def _raw_monitors() -> list[dict]:
         return True
 
     user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(_cb), 0)
-    # Physical left-to-right order (tie-break by top).
-    found.sort(key=lambda m: (m["left"], m["top"]))
+    # Follow the Windows display numbers (\\.\DISPLAY1, \\.\DISPLAY2, ...), not
+    # physical left-to-right order. This is the number users see in Windows
+    # Settings and expect from "move to monitor 2".
+    def display_number(monitor: dict) -> int:
+        match = re.search(r"DISPLAY(\d+)$", str(monitor.get("name", "")), re.I)
+        return int(match.group(1)) if match else 999
+
+    found.sort(key=lambda m: (display_number(m), m["left"], m["top"]))
     for i, m in enumerate(found, start=1):
         m["index"] = i
         m["width"] = m["right"] - m["left"]
