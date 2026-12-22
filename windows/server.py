@@ -81,12 +81,18 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "6.7.3"
+VERSION = "7.0.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
 PIN_WINDOW = 60.0
 AGENT_PORT = 8766
+WEB_CLOUDFLARED_VERSION = "2026.12.2"
+WEB_CLOUDFLARED_SHA256 = "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264"
+WEB_CLOUDFLARED_URL = (
+    "https://github.com/cloudflare/cloudflared/releases/download/"
+    f"{WEB_CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe"
+)
 
 
 def _arg_value(name: str) -> str:
@@ -324,7 +330,8 @@ def _note_failure(ip: str) -> None:
     _failed[ip].append(now())
 
 
-def create_session(ip: str, pin: str, device_id: str, device_name: str) -> tuple[str | None, str | None, str]:
+def create_session(ip: str, pin: str, device_id: str, device_name: str,
+                   remember_device: bool = True) -> tuple[str | None, str | None, str]:
     """Verify PIN and issue (session_token, device_token, device_id)."""
     with _lock:
         if not _check_rate(ip):
@@ -339,15 +346,21 @@ def create_session(ip: str, pin: str, device_id: str, device_name: str) -> tuple
             _sessions.pop(oldest, None)
         session_token = secrets.token_urlsafe(32)
         device_token = secrets.token_urlsafe(32)
-        _sessions[session_token] = {"expires": now() + SESSION_TTL, "device_id": device_id}
-        _paired[device_id] = {
-            "hash": _hash_token(device_token),
-            "name": device_name[:64] or "Android",
-            "created": int(now()),
-            "last_seen": int(now()),
+        _sessions[session_token] = {
+            "expires": now() + SESSION_TTL,
+            "device_id": device_id if remember_device else "",
         }
-        _save_paired()
-        print(f"[{time.strftime('%H:%M:%S')}] Новое устройство подключено: {_paired[device_id]['name']} ({ip})")
+        if remember_device:
+            _paired[device_id] = {
+                "hash": _hash_token(device_token),
+                "name": device_name[:64] or "Android",
+                "created": int(now()),
+                "last_seen": int(now()),
+            }
+            _save_paired()
+            print(f"[{time.strftime('%H:%M:%S')}] Новое устройство подключено: {_paired[device_id]['name']} ({ip})")
+        else:
+            device_token = ""
         _beep()
         return session_token, device_token, device_id
 
@@ -2226,6 +2239,222 @@ def dashboard_data() -> dict:
     }
 
 
+def resource_file(*parts: str) -> Path:
+    """Resolve files bundled by PyInstaller or stored beside server.py."""
+    bundle = getattr(sys, "_MEIPASS", "")
+    root = Path(bundle) if bundle else Path(__file__).resolve().parent
+    return root.joinpath(*parts)
+
+
+class WebRemoteAccess:
+    """Optional Quick Tunnel for the browser panel.
+
+    The tunnel only forwards HTTPS to this process. PIN login, session tokens and
+    all action allow-lists remain enforced here. The public URL is never written
+    to logs or activity history.
+    """
+
+    URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.I)
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._process: subprocess.Popen | None = None
+        self._worker: threading.Thread | None = None
+        self._state = "off"
+        self._url = ""
+        self._message = "Внешний доступ выключен"
+        self._stopping = False
+        self._detected_url = ""
+        self._registered = False
+        self._last_lines: deque[str] = deque(maxlen=6)
+
+    @property
+    def binary_path(self) -> Path:
+        return CONFIG_DIR / "tools" / "cloudflared.exe"
+
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _valid_binary(self) -> bool:
+        try:
+            return self.binary_path.is_file() and self._file_sha256(self.binary_path) == WEB_CLOUDFLARED_SHA256
+        except OSError:
+            return False
+
+    def _download_binary(self) -> None:
+        target = self.binary_path
+        if self._valid_binary():
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_suffix(".download")
+        digest = hashlib.sha256()
+        request = urllib.request.Request(WEB_CLOUDFLARED_URL, headers={"User-Agent": "PCRemote/" + VERSION})
+        try:
+            with urllib.request.urlopen(request, timeout=45) as response, temp.open("wb") as output:
+                total = 0
+                while chunk := response.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > 100 * 1024 * 1024:
+                        raise RuntimeError("Загружаемый файл неожиданно большой")
+                    digest.update(chunk)
+                    output.write(chunk)
+            if digest.hexdigest() != WEB_CLOUDFLARED_SHA256:
+                raise RuntimeError("Контрольная сумма загруженного cloudflared не совпала")
+            os.replace(temp, target)
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _set(self, state: str, message: str, url: str | None = None) -> None:
+        with self._lock:
+            self._state = state
+            self._message = message
+            if url is not None:
+                self._url = url
+
+    def status(self) -> dict:
+        with self._lock:
+            alive = self._process is not None and self._process.poll() is None
+            if self._state == "online" and not alive:
+                self._state = "error"
+                self._url = ""
+                self._message = "Туннель неожиданно остановился"
+            return {
+                "ok": True,
+                "state": self._state,
+                "online": self._state == "online" and bool(self._url),
+                "url": self._url if self._state == "online" else "",
+                "message": self._message,
+                "installed": self._valid_binary(),
+                "enabled": bool(CFG.get("web_remote_enabled", False)),
+                "provider": "Cloudflare Quick Tunnel",
+                "provider_version": WEB_CLOUDFLARED_VERSION,
+            }
+
+    def start(self, remember: bool = True) -> dict:
+        with self._lock:
+            if self._process is not None and self._process.poll() is None:
+                return self.status()
+            if self._worker is not None and self._worker.is_alive():
+                return self.status()
+            self._stopping = False
+            self._url = ""
+            self._detected_url = ""
+            self._registered = False
+            self._last_lines.clear()
+            self._state = "downloading"
+            self._message = "Готовлю защищённый туннель…"
+            if remember:
+                CFG["web_remote_enabled"] = True
+                try:
+                    _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+                except OSError:
+                    pass
+            self._worker = threading.Thread(target=self._run, name="web-remote", daemon=True)
+            self._worker.start()
+            return self.status()
+
+    def _run(self) -> None:
+        process = None
+        try:
+            if not self._valid_binary():
+                self._set("downloading", "Загружаю компонент защищённого туннеля…")
+                self._download_binary()
+            if self._stopping:
+                return
+            self._set("starting", "Подключаюсь к защищённому шлюзу…")
+            origin_scheme = "https" if USE_TLS and FINGERPRINT_SHORT else "http"
+            command = [
+                str(self.binary_path), "tunnel", "--no-autoupdate",
+                "--protocol", "http2",
+                "--url", f"{origin_scheme}://127.0.0.1:{PORT}",
+            ]
+            if origin_scheme == "https":
+                command.insert(5, "--no-tls-verify")
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creation_flags,
+            )
+            with self._lock:
+                self._process = process
+            if process.stderr is None:
+                raise RuntimeError("Не удалось открыть журнал туннеля")
+            for raw_line in process.stderr:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                with self._lock:
+                    self._last_lines.append(re.sub(r"https?://\S+", "[адрес]", line)[:240])
+                match = self.URL_RE.search(line)
+                if match and not self._stopping:
+                    self._detected_url = match.group(0).rstrip("/")
+                    self._set("starting", "Проверяю подключение через защищённый шлюз…")
+                if "Registered tunnel connection" in line and not self._stopping:
+                    self._registered = True
+                    if self._detected_url:
+                        self._set("online", "Внешний доступ работает", self._detected_url)
+                    else:
+                        self._set("starting", "Получаю внешний адрес…")
+                if self._registered and self._detected_url and self._state != "online":
+                    self._set("online", "Внешний доступ работает", self._detected_url)
+            return_code = process.wait()
+            if not self._stopping:
+                tail = self._last_lines[-1] if self._last_lines else ""
+                self._set("error", "Туннель остановился" + (f": {tail}" if tail else f" (код {return_code})"), "")
+        except Exception as exc:
+            if not self._stopping:
+                self._set("error", str(exc)[:240] or "Не удалось запустить туннель", "")
+        finally:
+            with self._lock:
+                if self._process is process:
+                    self._process = None
+                if self._stopping:
+                    self._state = "off"
+                    self._url = ""
+                    self._message = "Внешний доступ выключен"
+
+    def stop(self, remember: bool = True) -> dict:
+        with self._lock:
+            self._stopping = True
+            process = self._process
+            if remember:
+                CFG["web_remote_enabled"] = False
+                try:
+                    _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+                except OSError:
+                    pass
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=5)
+            except Exception:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+        self._detected_url = ""
+        self._registered = False
+        self._set("off", "Внешний доступ выключен", "")
+        return self.status()
+
+
+web_remote = WebRemoteAccess()
+
+
 # --------------------------------------------------------------------------
 # HTTP handler
 # --------------------------------------------------------------------------
@@ -2256,6 +2485,32 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
             self.close_connection = True
 
+    def send_web_file(self, name: str, content_type: str) -> None:
+        path = resource_file("web", name)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return self.fail(404, "Файл веб-панели не найден")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; "
+            "script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+            "frame-ancestors 'none'; form-action 'self'",
+        )
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            self.close_connection = True
+
     def fail(self, status: int, message: str) -> None:
         # Error responses may be sent before the request body was consumed.
         self.close_connection = True
@@ -2273,13 +2528,32 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def client_ip(self) -> str:
-        return self.client_address[0] if self.client_address else "unknown"
+        address = self.client_address[0] if self.client_address else "unknown"
+        # Quick Tunnel terminates at loopback and supplies the visitor address.
+        # Without this, every internet visitor would share one rate-limit bucket.
+        if address in ("127.0.0.1", "::1") and self.headers.get("Cf-Ray"):
+            forwarded = self.headers.get("CF-Connecting-IP", "").strip()
+            try:
+                return str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
+        return address
 
     # -- GET ---------------------------------------------------------------
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         try:
+            if parsed.path in ("/", "/index.html"):
+                return self.send_web_file("index.html", "text/html; charset=utf-8")
+            if parsed.path == "/web/app.css":
+                return self.send_web_file("app.css", "text/css; charset=utf-8")
+            if parsed.path == "/web/app.js":
+                return self.send_web_file("app.js", "text/javascript; charset=utf-8")
+            if parsed.path == "/web/manifest.webmanifest":
+                return self.send_web_file("manifest.webmanifest", "application/manifest+json; charset=utf-8")
+            if parsed.path in ("/web/icon.svg", "/favicon.ico"):
+                return self.send_web_file("icon.svg", "image/svg+xml; charset=utf-8")
             if parsed.path == "/health":
                 return self.send_json(200, {
                     "ok": True,
@@ -2292,13 +2566,10 @@ class Handler(BaseHTTPRequestHandler):
                     "boot": BOOT_SERVER,
                     "jarvis": jarvis is not None,
                 })
-            if parsed.path == "/":
-                return self.send_json(200, {
-                    "ok": True, "name": APP_NAME, "version": VERSION,
-                    "message": "Откройте приложение PC Remote Control на телефоне.",
-                })
             if not self.require_session():
                 return
+            if parsed.path == "/api/web-remote":
+                return self.send_json(200, web_remote.status())
             if parsed.path == "/api/info":
                 return self.send_json(200, {
                     "ok": True, "name": APP_NAME, "version": VERSION, "hostname": SERVER_NAME,
@@ -2413,7 +2684,8 @@ class Handler(BaseHTTPRequestHandler):
                 device_id = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("device_id", "")))[:64] or secrets.token_hex(8)
                 device_name = re.sub(r"[\x00-\x1f\x7f]", "", str(body.get("device_name", "")))[:64]
                 token, device_token, status = create_session(
-                    self.client_ip(), str(body.get("pin", "")), device_id, device_name
+                    self.client_ip(), str(body.get("pin", "")), device_id, device_name,
+                    remember_device=not bool(body.get("session_only", False)),
                 )
                 if token is None:
                     code = 429 if status == "rate" else 401
@@ -2435,6 +2707,10 @@ class Handler(BaseHTTPRequestHandler):
                 with _lock:
                     _sessions.pop(self.bearer_token(), None)
                 return self.send_json(200, {"ok": True})
+            if parsed.path == "/api/web-remote/start":
+                return self.send_json(200, web_remote.start(remember=True))
+            if parsed.path == "/api/web-remote/stop":
+                return self.send_json(200, web_remote.stop(remember=True))
             if parsed.path == "/api/move":
                 body = json_body(self)
                 dx = max(-300, min(300, int(body.get("dx", 0))))
@@ -2968,7 +3244,7 @@ def write_info_file(scheme: str) -> str:
         f"Имя компьютера: {SERVER_NAME}",
         f"PIN: {PIN}",
         f"Код безопасности (отпечаток сертификата): {FINGERPRINT_SHORT or 'нет (HTTP)'}",
-        "Адреса для приложения (локальная сеть):",
+        "Адреса для приложения и браузерной JARVIS-панели (локальная сеть):",
     ]
     for address in addresses:
         lines.append(f"  {scheme}://{address}:{PORT}")
@@ -2980,7 +3256,8 @@ def write_info_file(scheme: str) -> str:
         lines.append(f"  Релей: {RELAY_HOST}:{RELAY_PORT}")
     lines.append(f"Папка файлов: {UPLOAD_DIR}")
     lines.append("")
-    lines.append("Для доступа через интернет введите код подключения в приложении — порт наружу открывать не нужно.")
+    lines.append("Для доступа через интернет: откройте локальный адрес в браузере и включите туннель в разделе «Доступ»,")
+    lines.append("либо в Android-приложении выберите «JARVIS в браузере». Порт роутера открывать не нужно.")
     text = "\n".join(lines) + "\n"
     try:
         _atomic_write(INFO_FILE, text)
@@ -3048,6 +3325,9 @@ def main() -> None:
     if RELAY_HOST:
         RelayTunnel(RELAY_LOCAL_HOST or RELAY_HOST, RELAY_PORT, RELAY_ROOM, RELAY_SECRET, PORT, RELAY_INSECURE).start()
         print(f"Встроенный туннель: релей {RELAY_HOST}:{RELAY_PORT}, комната {RELAY_ROOM}", flush=True)
+    if CFG.get("web_remote_enabled", False):
+        web_remote.start(remember=False)
+        print("Внешний доступ к веб-панели: запуск сохранённого туннеля", flush=True)
     if not BOOT_SERVER:
         try:
             _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))

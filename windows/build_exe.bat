@@ -15,6 +15,7 @@ if not defined PY (
 %PY% -m pip install -r requirements.txt pyinstaller
 if errorlevel 1 goto :error
 %PY% -m PyInstaller --noconfirm --clean --onefile --console --name PCRemoteServer --icon app.ico ^
+  --add-data "web;web" ^
   --hidden-import pyscreeze --hidden-import pytweening --hidden-import mouseinfo ^
   --hidden-import pygetwindow --hidden-import pymsgbox --hidden-import pyrect ^
   --hidden-import pyperclip --hidden-import psutil ^

@@ -881,6 +881,11 @@ public class MainActivity extends Activity {
         connRow.addView(connTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         connInfo.addView(connRow);
         body.addView(connInfo);
+        TextView browserPanel = ui.soft("Открыть JARVIS в браузере", R.drawable.ic_link);
+        browserPanel.setOnClickListener(v -> openBrowserPanel());
+        LinearLayout.LayoutParams browserLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        browserLp.setMargins(0, ui.dp(10), 0, 0);
+        body.addView(browserPanel, browserLp);
 
         body.addView(ui.section("Оформление"));
 
@@ -1773,16 +1778,69 @@ public class MainActivity extends Activity {
     }
 
     private void showControlMenu() {
-        String[] items = {"Журнал действий", "Диагностика соединения", "Проверить связь", dark ? "Светлая тема" : "Тёмная тема", "Настройки", "Сменить компьютер", "Отключиться"};
+        String[] items = {"Журнал действий", "Диагностика соединения", "Проверить связь", "JARVIS в браузере", dark ? "Светлая тема" : "Тёмная тема", "Настройки", "Сменить компьютер", "Отключиться"};
         new AlertDialog.Builder(this).setTitle("Меню").setItems(items, (d, which) -> {
             if (which == 0) showLogDialog();
             else if (which == 1) showDiagnostics();
             else if (which == 2) checkConnectionNow();
-            else if (which == 3) applyThemePreference(!dark);
-            else if (which == 4) showSettings();
-            else if (which == 5) { stopMonitor(); flushTyped(); showDevices(); }
-            else if (which == 6) disconnect();
+            else if (which == 3) openBrowserPanel();
+            else if (which == 4) applyThemePreference(!dark);
+            else if (which == 5) showSettings();
+            else if (which == 6) { stopMonitor(); flushTyped(); showDevices(); }
+            else if (which == 7) disconnect();
         }).show();
+    }
+
+    /**
+     * Starts the server-side HTTPS Quick Tunnel and opens its one-time public URL
+     * in the phone browser. The PIN is still required on the web login screen.
+     */
+    private void openBrowserPanel() {
+        if (client == null) {
+            Toast.makeText(this, "Сначала подключитесь к компьютеру", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Готовлю защищённую веб-панель…", Toast.LENGTH_SHORT).show();
+        Thread worker = new Thread(() -> {
+            try {
+                JSONObject remote = callPost("/api/web-remote/start", new JSONObject(), 30000);
+                for (int attempt = 0; attempt < 150; attempt++) {
+                    String state = remote.optString("state", "");
+                    String url = remote.optString("url", "");
+                    if (remote.optBoolean("online", false) && !url.isEmpty()) {
+                        final String readyUrl = url;
+                        uiHandler.post(() -> {
+                            try {
+                                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                clipboard.setPrimaryClip(ClipData.newPlainText("JARVIS Command Center", readyUrl));
+                            } catch (Throwable ignored) { }
+                            try {
+                                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(readyUrl)));
+                                Toast.makeText(this, "Ссылка открыта и скопирована", Toast.LENGTH_LONG).show();
+                            } catch (Throwable error) {
+                                Toast.makeText(this, "Не удалось открыть браузер. Ссылка скопирована в буфер обмена.", Toast.LENGTH_LONG).show();
+                            }
+                        });
+                        return;
+                    }
+                    if ("error".equals(state) || "off".equals(state)) {
+                        throw new RuntimeException(remote.optString("message", "Туннель не запустился"));
+                    }
+                    Thread.sleep(1200);
+                    remote = callGet("/api/web-remote");
+                }
+                throw new RuntimeException("Внешний доступ не успел запуститься. Повторите попытку.");
+            } catch (Exception error) {
+                final String message = ApiClient.friendlyError(error);
+                uiHandler.post(() -> new AlertDialog.Builder(this)
+                        .setTitle("JARVIS в браузере")
+                        .setMessage(message)
+                        .setPositiveButton("OK", null)
+                        .show());
+            }
+        }, "open-browser-panel");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private void checkConnectionNow() {
@@ -1840,17 +1898,18 @@ public class MainActivity extends Activity {
     }
 
     private void showMoreDialog() {
-        final String[] items = {"Клавиатура", "Медиа и громкость", "Питание", "Компьютер (ПК)", "Экран", "Журнал действий", "Настройки", "Сменить компьютер", "Отключиться"};
+        final String[] items = {"Клавиатура", "Медиа и громкость", "Питание", "Компьютер (ПК)", "Экран", "JARVIS в браузере", "Журнал действий", "Настройки", "Сменить компьютер", "Отключиться"};
         new AlertDialog.Builder(this).setTitle("Ещё").setItems(items, (d, which) -> {
             if (which == 0) openTab(1);
             else if (which == 1) openTab(2);
             else if (which == 2) openTab(3);
             else if (which == 3) openTab(5);
             else if (which == 4) openTab(6);
-            else if (which == 5) showLogDialog();
-            else if (which == 6) showSettings();
-            else if (which == 7) { stopMonitor(); flushTyped(); showDevices(); }
-            else if (which == 8) disconnect();
+            else if (which == 5) openBrowserPanel();
+            else if (which == 6) showLogDialog();
+            else if (which == 7) showSettings();
+            else if (which == 8) { stopMonitor(); flushTyped(); showDevices(); }
+            else if (which == 9) disconnect();
         }).show();
     }
 

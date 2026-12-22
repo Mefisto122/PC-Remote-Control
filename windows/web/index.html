@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#050912">
+  <meta name="color-scheme" content="dark">
+  <title>JARVIS Command Center</title>
+  <link rel="icon" href="/web/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/web/manifest.webmanifest">
+  <link rel="stylesheet" href="/web/app.css">
+  <script src="/web/app.js" defer></script>
+</head>
+<body>
+  <canvas id="atmosphere" aria-hidden="true"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+
+  <section class="login-screen" id="loginScreen" aria-labelledby="loginTitle">
+    <div class="login-aurora" aria-hidden="true"></div>
+    <div class="login-card glass">
+      <div class="login-core" aria-hidden="true">
+        <span></span><span></span><span></span><i></i>
+      </div>
+      <p class="eyebrow">PC REMOTE CONTROL</p>
+      <h1 id="loginTitle">JARVIS <strong>COMMAND CENTER</strong></h1>
+      <p class="login-copy">Защищённый доступ к вашему компьютеру из любого браузера.</p>
+      <form id="loginForm" novalidate>
+        <label for="pinInput">PIN-код из окна сервера на ПК</label>
+        <div class="pin-field">
+          <svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>
+          <input id="pinInput" name="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="one-time-code" placeholder="••••••" aria-describedby="loginError">
+          <button class="icon-button" type="button" id="togglePin" aria-label="Показать PIN"><svg class="icon"><use href="#i-eye"></use></svg></button>
+        </div>
+        <p class="form-error" id="loginError" role="alert"></p>
+        <button class="primary-button wide" id="loginButton" type="submit">
+          <span>Войти в систему</span>
+          <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg>
+        </button>
+      </form>
+      <div class="login-foot">
+        <span class="status-pill"><i></i> HTTPS · защищённая сессия</span>
+        <span id="loginVersion">JARVIS</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="app-shell" id="appShell" hidden>
+    <aside class="sidebar glass" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><span></span><i></i></div>
+        <div><strong>JARVIS</strong><small>COMMAND CENTER</small></div>
+      </div>
+      <nav class="nav" aria-label="Разделы" id="mainNav">
+        <button class="nav-item active" data-view="dashboard" type="button"><svg class="icon"><use href="#i-grid"></use></svg><span>Центр</span></button>
+        <button class="nav-item" data-view="control" type="button"><svg class="icon"><use href="#i-mouse"></use></svg><span>Управление</span></button>
+        <button class="nav-item" data-view="screen" type="button"><svg class="icon"><use href="#i-monitor"></use></svg><span>Экран</span></button>
+        <button class="nav-item" data-view="files" type="button"><svg class="icon"><use href="#i-folder"></use></svg><span>Файлы</span></button>
+        <button class="nav-item" data-view="system" type="button"><svg class="icon"><use href="#i-sliders"></use></svg><span>Система</span></button>
+        <button class="nav-item" data-view="settings" type="button"><svg class="icon"><use href="#i-shield"></use></svg><span>Доступ</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="mini-status"><i></i><div><strong>Соединение активно</strong><small id="sidebarVersion">Версия —</small></div></div>
+        <button class="text-button danger" id="logoutButton" type="button"><svg class="icon"><use href="#i-logout"></use></svg> Завершить сеанс</button>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <button class="icon-button menu-button" id="menuButton" type="button" aria-label="Открыть меню"><svg class="icon"><use href="#i-menu"></use></svg></button>
+        <div class="pc-identity"><span class="online-dot"></span><div><strong id="pcName">Подключение…</strong><small id="connectionLabel">Защищённый канал</small></div></div>
+        <div class="topbar-right">
+          <div class="live-clock"><strong id="clockTime">--:--</strong><small id="clockDate">—</small></div>
+          <button class="avatar-button" id="profileButton" type="button" aria-label="Текущий пользователь">J</button>
+        </div>
+      </header>
+
+      <div class="view-scroll" id="viewScroll">
+        <section class="view active" id="view-dashboard" data-view-panel="dashboard">
+          <div class="hero glass">
+            <div class="hero-copy">
+              <p class="eyebrow">СИСТЕМА ОНЛАЙН · <span id="heroVersion">—</span></p>
+              <h1>Добрый день.<br><strong>Чем займёмся?</strong></h1>
+              <p class="hero-sub">Управляйте компьютером голосом, мышью или касанием. Все команды выполняются через защищённый канал.</p>
+              <form class="command-bar" id="commandForm">
+                <svg class="icon" aria-hidden="true"><use href="#i-spark"></use></svg>
+                <input id="commandInput" type="text" autocomplete="off" placeholder="Например: заблокируй компьютер или открой браузер">
+                <button class="icon-button mic-button" id="voiceButton" type="button" aria-label="Голосовая команда"><svg class="icon"><use href="#i-mic"></use></svg></button>
+                <button class="send-button" type="submit" aria-label="Выполнить команду"><svg class="icon"><use href="#i-arrow"></use></svg></button>
+              </form>
+              <div class="quick-row">
+                <button class="quick-action" data-action="lock" type="button"><svg class="icon"><use href="#i-lock"></use></svg><span>Заблокировать</span></button>
+                <button class="quick-action" data-action="screenshot" type="button"><svg class="icon"><use href="#i-camera"></use></svg><span>Скриншот</span></button>
+                <button class="quick-action" data-action="show_desktop" type="button"><svg class="icon"><use href="#i-desktop"></use></svg><span>Свернуть окна</span></button>
+              </div>
+            </div>
+            <div class="core-stage" aria-hidden="true">
+              <div class="core-halo"></div>
+              <div class="core-ring ring-one"><i></i><i></i><i></i></div>
+              <div class="core-ring ring-two"><i></i><i></i></div>
+              <div class="core-ring ring-three"></div>
+              <div class="core-eye"><span></span></div>
+              <div class="core-caption"><i></i> JARVIS ACTIVE</div>
+            </div>
+          </div>
+
+          <div class="section-head"><div><p class="eyebrow">ТЕЛЕМЕТРИЯ</p><h2>Состояние компьютера</h2></div><span class="update-note" id="lastUpdate">Обновление…</span></div>
+          <div class="metric-grid">
+            <article class="metric-card glass"><div class="metric-head"><span class="metric-icon cyan"><svg class="icon"><use href="#i-cpu"></use></svg></span><span>Процессор</span></div><div class="gauge" id="cpuGauge"><div><strong id="cpuValue">—</strong><small>%</small></div></div><p id="cpuDetail">— ядер</p></article>
+            <article class="metric-card glass"><div class="metric-head"><span class="metric-icon violet"><svg class="icon"><use href="#i-memory"></use></svg></span><span>Память</span></div><div class="gauge" id="ramGauge"><div><strong id="ramValue">—</strong><small>%</small></div></div><p id="ramDetail">—</p></article>
+            <article class="metric-card glass"><div class="metric-head"><span class="metric-icon green"><svg class="icon"><use href="#i-disk"></use></svg></span><span>Диск C:</span></div><div class="gauge" id="diskGauge"><div><strong id="diskValue">—</strong><small>%</small></div></div><p id="diskDetail">—</p></article>
+            <article class="metric-card glass uptime-card"><div class="metric-head"><span class="metric-icon amber"><svg class="icon"><use href="#i-clock"></use></svg></span><span>Система работает</span></div><strong class="uptime-value" id="uptimeValue">—</strong><p id="monitorDetail">—</p></article>
+          </div>
+
+          <div class="two-column">
+            <article class="panel glass media-panel">
+              <div class="panel-head"><div><p class="eyebrow">МЕДИА</p><h3>Сейчас играет</h3></div><span class="source-badge" id="mediaSource">—</span></div>
+              <div class="media-main"><div class="album-art" id="albumArt"><svg class="icon"><use href="#i-music"></use></svg><i></i></div><div class="media-text"><strong id="mediaTitle">Ничего не воспроизводится</strong><span id="mediaArtist">Запустите музыку на компьютере</span></div></div>
+              <div class="media-controls"><button class="icon-button" data-media="previous" type="button" aria-label="Предыдущий трек"><svg class="icon"><use href="#i-prev"></use></svg></button><button class="play-button" data-media="play_pause" type="button" aria-label="Пуск или пауза"><svg class="icon"><use href="#i-play"></use></svg></button><button class="icon-button" data-media="next" type="button" aria-label="Следующий трек"><svg class="icon"><use href="#i-next"></use></svg></button></div>
+            </article>
+            <article class="panel glass">
+              <div class="panel-head"><div><p class="eyebrow">ЖУРНАЛ</p><h3>Последние действия</h3></div><button class="icon-button" id="refreshActivity" type="button" aria-label="Обновить"><svg class="icon"><use href="#i-refresh"></use></svg></button></div>
+              <div class="activity-list" id="activityList"><p class="empty-state">Загрузка журнала…</p></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" id="view-control" data-view-panel="control" hidden>
+          <div class="page-title"><div><p class="eyebrow">ПРЯМОЕ УПРАВЛЕНИЕ</p><h1>Мышь и клавиатура</h1><p>Касайтесь экрана как тачпада, кликайте по изображению или отправляйте текст.</p></div></div>
+          <div class="control-layout">
+            <article class="panel glass preview-panel"><div class="panel-head"><div><p class="eyebrow">РАБОЧИЙ СТОЛ</p><h3>Быстрый просмотр</h3></div><button class="toggle-button active" id="controlPreviewToggle" type="button"><i></i> В эфире</button></div><div class="screen-frame" id="controlPreview"><img id="controlPreviewImage" alt="Рабочий стол компьютера"><div class="screen-placeholder"><svg class="icon"><use href="#i-monitor"></use></svg><span>Получаю изображение…</span></div></div></article>
+            <div class="control-stack">
+              <article class="panel glass touchpad-panel"><div class="panel-head"><div><p class="eyebrow">TOUCHPAD</p><h3>Курсор</h3></div><span class="hint">Проведите пальцем</span></div><div class="touchpad" id="touchpad" tabindex="0"><div class="touchpad-rings"></div><svg class="icon"><use href="#i-gesture"></use></svg><span>Площадка управления курсором</span></div><div class="mouse-buttons"><button class="secondary-button" data-action="click" type="button">ЛКМ</button><button class="secondary-button" data-action="rightclick" type="button">ПКМ</button><button class="secondary-button" data-action="doubleclick" type="button">Двойной</button><button class="secondary-button" data-action="middleclick" type="button">Средняя</button></div></article>
+              <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">ТЕКСТ</p><h3>Ввод на ПК</h3></div></div><form class="inline-form" id="typeForm"><input id="typeInput" type="text" autocomplete="off" placeholder="Текст для ввода на компьютере"><button class="primary-button" type="submit">Ввести</button></form><div class="hotkey-grid"><button data-key="win+d" type="button">Win + D</button><button data-key="alt+tab" type="button">Alt + Tab</button><button data-key="ctrl+c" type="button">Ctrl + C</button><button data-key="ctrl+v" type="button">Ctrl + V</button><button data-key="ctrl+z" type="button">Ctrl + Z</button><button data-key="alt+f4" type="button">Alt + F4</button><button data-key="win+shift+right" type="button">Монитор →</button><button data-key="win+shift+left" type="button">← Монитор</button></div></article>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-screen" data-view-panel="screen" hidden>
+          <div class="page-title"><div><p class="eyebrow">УДАЛЁННЫЙ ЭКРАН</p><h1>Рабочий стол</h1><p>Нажмите на нужное место изображения, чтобы выполнить клик.</p></div><div class="title-actions"><button class="secondary-button" id="screenLiveToggle" type="button"><i></i> Поток включён</button><button class="secondary-button" id="fullscreenButton" type="button"><svg class="icon"><use href="#i-expand"></use></svg> На весь экран</button></div></div>
+          <article class="panel glass screen-stage"><div class="screen-frame large" id="screenFrame"><img id="screenImage" alt="Экран компьютера"><div class="screen-placeholder"><svg class="icon"><use href="#i-monitor"></use></svg><span>Получаю изображение…</span></div></div><div class="screen-toolbar"><span id="screenStatus">Ожидание кадра</span><span>Нажмите по изображению для клика</span></div></article>
+        </section>
+
+        <section class="view" id="view-files" data-view-panel="files" hidden>
+          <div class="page-title"><div><p class="eyebrow">ОБМЕН ФАЙЛАМИ</p><h1>Файлы компьютера</h1><p>Загружайте файлы в папку PCRemote и скачивайте их с ПК.</p></div><label class="primary-button upload-button"><svg class="icon"><use href="#i-upload"></use></svg> Загрузить<input id="fileInput" type="file" multiple hidden></label></div>
+          <article class="panel glass file-panel"><div class="panel-head"><div><p class="eyebrow">ПАПКА ОБМЕНА</p><h3>Доступные файлы</h3></div><button class="icon-button" id="refreshFiles" type="button" aria-label="Обновить список"><svg class="icon"><use href="#i-refresh"></use></svg></button></div><div class="upload-progress" id="uploadProgress" hidden><div><span>Передача файла…</span><strong id="uploadPercent">0%</strong></div><progress id="uploadBar" max="100" value="0"></progress></div><div class="file-list" id="fileList"><p class="empty-state">Загрузка списка…</p></div></article>
+        </section>
+
+        <section class="view" id="view-system" data-view-panel="system" hidden>
+          <div class="page-title"><div><p class="eyebrow">УПРАВЛЕНИЕ WINDOWS</p><h1>Система и приложения</h1><p>Громкость, медиа, запущенные окна и быстрые приложения.</p></div></div>
+          <div class="two-column system-top">
+            <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">ЗВУК</p><h3>Громкость</h3></div><button class="icon-button" id="muteButton" type="button" aria-label="Выключить звук"><svg class="icon"><use href="#i-volume"></use></svg></button></div><div class="volume-control"><input id="volumeSlider" type="range" min="0" max="100" value="50" aria-label="Громкость"><strong id="volumeValue">—%</strong></div><p class="muted-copy" id="volumeHint">Изменения применяются на компьютере сразу.</p></article>
+            <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">БЫСТРЫЕ КОМАНДЫ</p><h3>Питание</h3></div></div><div class="power-grid"><button data-action="lock" type="button"><svg class="icon"><use href="#i-lock"></use></svg>Блокировка</button><button data-action="sleep" type="button"><svg class="icon"><use href="#i-moon"></use></svg>Спящий режим</button><button data-action="restart" type="button"><svg class="icon"><use href="#i-refresh"></use></svg>Перезагрузка</button><button class="danger" data-action="shutdown" type="button"><svg class="icon"><use href="#i-power"></use></svg>Выключение</button></div><button class="text-button cancel-shutdown" data-action="cancel_shutdown" type="button">Отменить запланированное выключение</button></article>
+          </div>
+          <div class="two-column">
+            <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">ПРИЛОЖЕНИЯ</p><h3>Быстрый запуск</h3></div></div><div class="app-grid" id="appGrid"><p class="empty-state">Загрузка приложений…</p></div></article>
+            <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">ОКНА</p><h3>Открытые на ПК</h3></div><button class="icon-button" id="refreshSystem" type="button" aria-label="Обновить"><svg class="icon"><use href="#i-refresh"></use></svg></button></div><div class="window-list" id="windowList"><p class="empty-state">Загрузка окон…</p></div></article>
+          </div>
+        </section>
+
+        <section class="view" id="view-settings" data-view-panel="settings" hidden>
+          <div class="page-title"><div><p class="eyebrow">БЕЗОПАСНОСТЬ И ДОСТУП</p><h1>Удалённый доступ</h1><p>Включите внешнюю ссылку, чтобы открывать панель с мобильного интернета.</p></div></div>
+          <div class="settings-layout">
+            <article class="panel glass remote-card"><div class="panel-head"><div><p class="eyebrow">CLOUDFLARE QUICK TUNNEL</p><h3>Доступ из любой сети</h3></div><span class="remote-state" id="remoteState"><i></i> Выключен</span></div><p class="settings-copy">Туннель создаёт временную HTTPS-ссылку. Порт роутера не открывается, а вход по-прежнему защищён PIN-кодом. После перезапуска сервера адрес может измениться.</p><div class="remote-link" id="remoteLinkBox" hidden><input id="remoteUrl" type="text" readonly aria-label="Внешняя ссылка"><button class="secondary-button" id="copyRemoteUrl" type="button"><svg class="icon"><use href="#i-copy"></use></svg> Копировать</button></div><p class="remote-message" id="remoteMessage">Внешний доступ выключен</p><div class="remote-actions"><button class="primary-button" id="remoteStart" type="button"><svg class="icon"><use href="#i-link"></use></svg> Включить внешний доступ</button><button class="secondary-button" id="remoteStop" type="button" hidden><svg class="icon"><use href="#i-stop"></use></svg> Выключить</button></div></article>
+            <article class="panel glass"><p class="eyebrow">СЕРВЕР</p><h3>Параметры подключения</h3><dl class="info-list"><div><dt>Компьютер</dt><dd id="infoHost">—</dd></div><div><dt>Версия сервера</dt><dd id="infoVersion">—</dd></div><div><dt>Защита канала</dt><dd id="infoTls">—</dd></div><div><dt>Код сертификата</dt><dd id="infoFingerprint">—</dd></div><div><dt>Локальный адрес</dt><dd id="infoAddress">—</dd></div></dl></article>
+            <article class="panel glass security-note"><svg class="icon"><use href="#i-shield"></use></svg><div><h3>Как устроен доступ</h3><p>Браузер получает временный токен только после правильного PIN. Внешняя ссылка сама по себе не даёт управления компьютером. Сеанс завершается кнопкой «Завершить сеанс» или после 12 часов бездействия.</p></div></article>
+          </div>
+        </section>
+      </div>
+    </main>
+    <div class="sidebar-scrim" id="sidebarScrim" hidden></div>
+  </div>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+
+  <dialog class="confirm-dialog glass" id="confirmDialog">
+    <div class="confirm-icon"><svg class="icon"><use href="#i-power"></use></svg></div>
+    <h2 id="confirmTitle">Подтвердите действие</h2>
+    <p id="confirmText"></p>
+    <div class="confirm-actions"><button class="secondary-button" id="confirmCancel" type="button">Отмена</button><button class="primary-button danger-button" id="confirmAccept" type="button">Подтвердить</button></div>
+  </dialog>
+
+  <svg class="icon-sprite" aria-hidden="true" focusable="false"><defs>
+    <symbol id="i-key" viewBox="0 0 24 24"><path d="M21 2 15 8m0 0 4 4 2-2a4 4 0 0 0-4-6l-2 2Zm-8 6-8 8v4h4l8-8m-6 2 4 4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+    <symbol id="i-mouse" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 2v7M6 9h12"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h10m4 0h2M4 12h2m4 0h10M4 18h7m4 0h5"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="13" cy="18" r="2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 17l5-5-5-5m5 5H3m10-9h7a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-7"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 2 1.7 6.3L20 10l-6.3 1.7L12 18l-1.7-6.3L4 10l6.3-1.7L12 2Zm7 14 .7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7L19 16Z"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5m-4 0h8"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
+    <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 9l3 2-3 2"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 10v4m5-4v4m5-4v4M7 17v3m5-3v3m5-3v3"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18M7 16h.01M11 16h.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13M9 9l11-2"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 5v14m12-13-9 6 9 6V6Z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7V5Z"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6V6Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8.1A7 7 0 0 1 19 10M4 14a7 7 0 0 0 12.9 1.9"/></symbol>
+    <symbol id="i-gesture" viewBox="0 0 24 24"><path d="M8 11V6a2 2 0 0 1 4 0v4m0-2a2 2 0 0 1 4 0v3m0-1a2 2 0 0 1 4 0v5a6 6 0 0 1-6 6h-1a7 7 0 0 1-6-3l-3-4a2 2 0 0 1 3-2l1 1"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M8 21H3v-5m13 5h5v-5"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 20h16"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4V9Zm13 1a3 3 0 0 1 0 4m2-6a6 6 0 0 1 0 8"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10M6.3 5.3a8 8 0 1 0 11.4 0"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/></symbol>
+    <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></symbol>
+  </defs></svg>
+</body>
+</html>
