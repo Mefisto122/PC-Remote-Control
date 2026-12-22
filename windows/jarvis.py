@@ -178,6 +178,24 @@ if IS_WINDOWS:
         ]
 
 
+def _read_brightness(dxva2, handle) -> tuple[bool, int, int, int]:
+    """Read DDC/CI brightness using the Windows parameter order: min, current, max."""
+    minimum = wintypes.DWORD(0)
+    current = wintypes.DWORD(0)
+    maximum = wintypes.DWORD(0)
+    ok = bool(dxva2.GetMonitorBrightness(
+        handle, ctypes.byref(minimum), ctypes.byref(current), ctypes.byref(maximum)
+    ))
+    return ok, int(minimum.value), int(current.value), int(maximum.value)
+
+
+def _brightness_percent(current: int, minimum: int, maximum: int) -> int:
+    span = maximum - minimum
+    if span <= 0:
+        return 0
+    return max(0, min(100, round((current - minimum) * 100.0 / span)))
+
+
 def _brightness_entries(level: int | None = None, monitor_index: int | None = None) -> list[dict]:
     """Read (and optionally set) DDC/CI brightness for physical monitors."""
     _require_windows()
@@ -222,30 +240,27 @@ def _brightness_entries(level: int | None = None, monitor_index: int | None = No
         chosen = None
         for i in range(count.value):
             item = physical[i]
-            minimum = wintypes.DWORD(0)
-            maximum = wintypes.DWORD(0)
-            current = wintypes.DWORD(0)
-            ok = bool(dxva2.GetMonitorBrightness(
-                item.hPhysicalMonitor, ctypes.byref(minimum), ctypes.byref(maximum), ctypes.byref(current)
-            ))
+            ok, minimum, current, maximum = _read_brightness(dxva2, item.hPhysicalMonitor)
+            supported = ok and maximum > minimum
             candidate = {
                 "index": info["index"], "name": info["name"], "primary": bool(info["primary"]),
-                "supported": ok, "brightness": int(current.value) if ok else None,
-                "min": int(minimum.value), "max": int(maximum.value),
+                "supported": supported,
+                "brightness": _brightness_percent(current, minimum, maximum) if supported else None,
+                "min": minimum, "max": maximum,
                 "description": str(item.szPhysicalMonitorDescription or ""),
             }
-            if ok and chosen is None:
+            if supported and level is not None and (monitor_index is None or monitor_index == info["index"]):
+                target = minimum + round((maximum - minimum) * level / 100.0)
+                if dxva2.SetMonitorBrightness(item.hPhysicalMonitor, int(target)):
+                    after_ok, after_min, after_current, after_max = _read_brightness(dxva2, item.hPhysicalMonitor)
+                    if after_ok and after_max > after_min:
+                        candidate["brightness"] = _brightness_percent(after_current, after_min, after_max)
+                        candidate["min"] = after_min
+                        candidate["max"] = after_max
+                else:
+                    candidate["supported"] = False
+            if candidate["supported"] and (chosen is None or (monitor_index is not None and monitor_index == info["index"])):
                 chosen = candidate
-                if level is not None and (monitor_index is None or monitor_index == info["index"]):
-                    target = minimum.value + round((maximum.value - minimum.value) * level / 100.0)
-                    if dxva2.SetMonitorBrightness(item.hPhysicalMonitor, int(target)):
-                        after = wintypes.DWORD(0)
-                        if dxva2.GetMonitorBrightness(
-                            item.hPhysicalMonitor, ctypes.byref(minimum), ctypes.byref(maximum), ctypes.byref(after)
-                        ):
-                            chosen["brightness"] = int(after.value)
-                    else:
-                        chosen["supported"] = False
             dxva2.DestroyPhysicalMonitor(item.hPhysicalMonitor)
         found.append(chosen or entry)
         return True
@@ -281,6 +296,26 @@ def set_brightness(level: int, monitor_index: int | None = None) -> dict:
         "brightness": supported[0]["brightness"] if supported else value,
         "detail": f"Яркость установлена: {value}%",
     }
+
+
+def adjust_brightness(delta: int, monitor_index: int | None = None) -> dict:
+    """Change each supported monitor relative to its own current brightness."""
+    try:
+        step = max(-100, min(100, int(delta)))
+    except (TypeError, ValueError):
+        raise ValueError("Шаг яркости должен быть числом от -100 до 100")
+    monitors = _brightness_entries()
+    supported = [
+        item for item in monitors
+        if item["supported"] and (monitor_index is None or item["index"] == monitor_index)
+    ]
+    if not supported:
+        raise RuntimeError("Монитор не поддерживает управление яркостью через DDC/CI")
+    result = None
+    for item in supported:
+        target = max(0, min(100, int(item["brightness"]) + step))
+        result = set_brightness(target, item["index"])
+    return result or {"ok": True, "monitors": monitors, "supported": True}
 
 
 def _monitor_for_hwnd(hwnd) -> int | None:

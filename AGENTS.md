@@ -1,6 +1,6 @@
 # AGENTS.md — передача проекта PC Remote Control (JARVIS ULTIMATE) агенту Codex
 
-> Актуально на 23.12.2026, версия **9.2.1**. Этот файл — краткая, но полная шпаргалка для продолжения работы.
+> Актуально на 23.12.2026, версия **9.3.0**. Этот файл — краткая, но полная шпаргалка для продолжения работы.
 > Подробное описание архитектуры (по состоянию на 6.0.0, часть деталей устарела) — в `docs/HANDOFF_RU.md`.
 > Полный журнал изменений — `CHANGELOG.md`. Последние версии и правила — в разделах ниже.
 
@@ -38,6 +38,7 @@
 - Веб-панель (7.0.0): `/` отдаёт `windows/web/index.html`, ассеты — `/web/app.css`, `/web/app.js`, `/web/manifest.webmanifest`, `/web/icon.svg`. PyInstaller обязан включать `--add-data "web;web"` (уже добавлено в `.github/workflows/build.yml` и `windows/build_exe.bat`). CSP запрещает inline/external scripts; интерфейс работает без CDN. В браузере `session_only:true`: постоянный device token не создаётся, токен лежит только в `sessionStorage`. API: `GET /api/web-remote`, `POST /api/web-remote/start`, `POST /api/web-remote/stop`.
 - Веб-панель 9.2.0: сценарии (`/api/routines`, `/api/routines/run`), долговременная память (`/api/memory`), буфер обмена, громкость приложений, палитра, закрепление окна и управление яркостью мониторов через DDC/CI (`/api/brightness`). На Android добавлены голосовые команды сценариев, памяти, «новый диалог» и яркости.
 - Веб-панель 9.2.1: исправлена прокрутка на телефоне и в небольших окнах ПК — сетка оболочки ограничена высотой экрана, `.view-scroll` стал отдельным сенсорным скроллером с `-webkit-overflow-scrolling: touch` и `overscroll-behavior-y: contain`.
+- Веб-панель 9.3.0: исправлен порядок параметров `GetMonitorBrightness` (минимум, текущее, максимум), добавлены сценарии по расписанию, история буфера обмена и service worker для офлайн-оболочки/PWA.
 - Внешний доступ (7.0.0): `WebRemoteAccess` скачивает официальный `cloudflared-windows-amd64.exe` версии `2026.12.2` в `CONFIG_DIR/tools/cloudflared.exe`, проверяет SHA-256 `6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264`, запускает Quick Tunnel на loopback HTTPS и считает online только после `Registered tunnel connection`. URL не логируется. Android: меню → «JARVIS в браузере», настройки → кнопка, `openBrowserPanel()` в `MainActivity`.
 
 ## 4. КРИТИЧНО: процесс релиза (соблюдать каждый раз)

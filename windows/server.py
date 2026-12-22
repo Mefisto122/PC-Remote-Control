@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "9.2.1"
+VERSION = "9.3.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -1869,6 +1869,16 @@ def _normalize_routine_name(value: str) -> str:
     return re.sub(r"\s+", " ", text).strip(" -")
 
 
+def _clean_routine_schedule(value) -> str:
+    """Accept an optional daily HH:MM schedule in local PC time."""
+    schedule = str(value or "").strip()
+    if not schedule:
+        return ""
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", schedule):
+        raise ValueError("Время сценария должно быть в формате ЧЧ:ММ")
+    return schedule
+
+
 def _clean_routine_steps(raw_steps) -> list[dict]:
     if not isinstance(raw_steps, list) or not raw_steps:
         raise ValueError("Добавьте хотя бы один шаг сценария")
@@ -1915,6 +1925,7 @@ def save_routine(payload: dict) -> dict:
     if not name:
         raise ValueError("Укажите название сценария")
     steps = _clean_routine_steps(payload.get("steps"))
+    schedule = _clean_routine_schedule(payload.get("schedule", ""))
     routine_id = re.sub(r"[^A-Za-z0-9_-]", "", str(payload.get("id", "")))[:40]
     with _lock:
         routines = _routine_records()
@@ -1925,12 +1936,12 @@ def save_routine(payload: dict) -> dict:
             existing = next((item for item in routines if item.get("id") == routine_id), None)
             if existing is None:
                 raise ValueError("Сценарий не найден")
-            existing.update({"name": name, "steps": steps})
+            existing.update({"name": name, "steps": steps, "schedule": schedule})
             saved = existing
         else:
             if len(routines) >= 30:
                 raise ValueError("Достигнут лимит: не больше 30 сценариев")
-            saved = {"id": "r-" + secrets.token_hex(5), "name": name, "steps": steps}
+            saved = {"id": "r-" + secrets.token_hex(5), "name": name, "steps": steps, "schedule": schedule}
             routines.append(saved)
         CFG["routines"] = routines
         _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
@@ -2006,6 +2017,45 @@ def run_routine(identifier: str = "", name: str = "") -> dict:
     detail = f"Сценарий «{routine.get('name')}» выполнен: {len(completed)} шаг(ов)"
     note_activity(detail)
     return {"ok": True, "detail": detail, "completed": completed, "routine": routine}
+
+
+def _due_scheduled_routines(now: datetime.datetime | None = None) -> list[dict]:
+    now = now or datetime.datetime.now()
+    minute = now.strftime("%H:%M")
+    date_key = now.strftime("%Y-%m-%d")
+    return [
+        item for item in _routine_records()
+        if str(item.get("schedule", "")).strip() == minute and item.get("last_scheduled_date") != date_key
+    ]
+
+
+def _mark_routine_scheduled(routine_id: str, date_key: str) -> None:
+    with _lock:
+        routines = _routine_records()
+        for item in routines:
+            if item.get("id") == routine_id:
+                item["last_scheduled_date"] = date_key
+                break
+        CFG["routines"] = routines
+        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+
+
+def _routine_scheduler_loop(stop_event: threading.Event) -> None:
+    last_minute = ""
+    while not stop_event.wait(5):
+        now = datetime.datetime.now()
+        minute_key = now.strftime("%Y-%m-%d %H:%M")
+        if minute_key == last_minute:
+            continue
+        last_minute = minute_key
+        for routine in _due_scheduled_routines(now):
+            name = str(routine.get("name", ""))
+            try:
+                run_routine(identifier=str(routine.get("id", "")))
+                _mark_routine_scheduled(str(routine.get("id", "")), now.strftime("%Y-%m-%d"))
+                note_activity("Сценарий по расписанию: " + name)
+            except Exception:
+                note_activity("Ошибка сценария по расписанию: " + name)
 
 
 def _memory_records() -> list[dict]:
@@ -2337,6 +2387,42 @@ def write_clipboard(text: str) -> None:
         pyperclip.copy(text)
     except Exception as exc:
         raise RuntimeError("Буфер обмена недоступен") from exc
+
+
+def _clipboard_history_records() -> list[dict]:
+    raw = CFG.get("clipboard_history", [])
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for item in raw:
+        if isinstance(item, dict) and item.get("id") and isinstance(item.get("text"), str) and item["text"].strip():
+            result.append({"id": str(item["id"]), "text": item["text"][:100_000], "created": int(item.get("created", 0) or 0)})
+    return result[:20]
+
+
+def _remember_clipboard(text: str) -> None:
+    value = str(text or "")[:100_000]
+    if not value.strip():
+        return
+    with _lock:
+        items = _clipboard_history_records()
+        if items and items[0].get("text") == value:
+            return
+        items = [item for item in items if item.get("text") != value]
+        items.insert(0, {"id": "c-" + secrets.token_hex(5), "text": value, "created": int(time.time())})
+        CFG["clipboard_history"] = items[:20]
+        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+
+
+def delete_clipboard_history_item(item_id: str) -> None:
+    wanted = re.sub(r"[^A-Za-z0-9_-]", "", str(item_id or ""))[:40]
+    with _lock:
+        items = _clipboard_history_records()
+        kept = [item for item in items if item.get("id") != wanted]
+        if len(kept) == len(items):
+            raise ValueError("Запись истории не найдена")
+        CFG["clipboard_history"] = kept
+        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
 
 
 def system_stats() -> dict:
@@ -2870,7 +2956,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; "
-            "script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+            "script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
             "frame-ancestors 'none'; form-action 'self'",
         )
         self.end_headers()
@@ -2920,6 +3006,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path in ("/", "/index.html"):
                 return self.send_web_file("index.html", "text/html; charset=utf-8")
+            if parsed.path == "/sw.js":
+                return self.send_web_file("sw.js", "text/javascript; charset=utf-8")
             if parsed.path == "/web/app.css":
                 return self.send_web_file("app.css", "text/css; charset=utf-8")
             if parsed.path == "/web/app.js":
@@ -3011,8 +3099,12 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(parsed.query).get("q", [""])[0]
                 apps = jarvis.search_apps(query, 10) if query else jarvis.app_index()[:60]
                 return self.send_json(200, {"ok": True, "apps": [{"name": a["name"], "exe": a.get("exe", "")} for a in apps]})
+            if parsed.path == "/api/clipboard/history":
+                return self.send_json(200, {"ok": True, "items": _clipboard_history_records()})
             if parsed.path == "/api/clipboard":
-                return self.send_json(200, {"ok": True, "text": read_clipboard()[:100_000]})
+                clipboard_text = read_clipboard()[:100_000]
+                _remember_clipboard(clipboard_text)
+                return self.send_json(200, {"ok": True, "text": clipboard_text})
             if parsed.path == "/api/routines":
                 return self.send_json(200, {"ok": True, "routines": _routine_records()})
             if parsed.path == "/api/memory":
@@ -3239,11 +3331,10 @@ class Handler(BaseHTTPRequestHandler):
                         if "level" not in body and "delta" not in body:
                             result = jarvis.get_brightness()
                         elif "delta" in body and body.get("delta") is not None:
-                            current = jarvis.get_brightness().get("brightness")
-                            if current is None:
-                                raise RuntimeError("Монитор не поддерживает управление яркостью")
                             delta = max(-100, min(100, int(body.get("delta"))))
-                            result = jarvis.set_brightness(int(current) + delta)
+                            monitor = body.get("monitor")
+                            monitor_index = int(monitor) if monitor not in (None, "") else None
+                            result = jarvis.adjust_brightness(delta, monitor_index)
                         else:
                             monitor = body.get("monitor")
                             monitor_index = int(monitor) if monitor not in (None, "") else None
@@ -3462,6 +3553,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(text) > 100_000:
                     return self.fail(413, "Текст слишком длинный")
                 write_clipboard(text)
+                _remember_clipboard(text)
                 return self.send_json(200, {"ok": True})
             if parsed.path == "/api/upload":
                 return self.receive_upload()
@@ -3491,6 +3583,10 @@ class Handler(BaseHTTPRequestHandler):
                 routine_id = parse_qs(parsed.query).get("id", [""])[0]
                 delete_routine(routine_id)
                 return self.send_json(200, {"ok": True, "detail": "Сценарий удалён"})
+            if parsed.path == "/api/clipboard/history":
+                item_id = parse_qs(parsed.query).get("id", [""])[0]
+                delete_clipboard_history_item(item_id)
+                return self.send_json(200, {"ok": True, "detail": "Запись удалена"})
             if parsed.path == "/api/memory":
                 note_id = parse_qs(parsed.query).get("id", [""])[0]
                 delete_memory_note(note_id)
@@ -3850,6 +3946,7 @@ def main() -> None:
         threading.Thread(target=_boot_watch, args=(threading.Event(),), daemon=True).start()
     elif not AGENT_MODE and not TYPE_PASSWORD_MODE:
         threading.Thread(target=_auto_update_loop, daemon=True).start()
+        threading.Thread(target=_routine_scheduler_loop, args=(threading.Event(),), name="routine-scheduler", daemon=True).start()
     if RELAY_HOST:
         RelayTunnel(RELAY_LOCAL_HOST or RELAY_HOST, RELAY_PORT, RELAY_ROOM, RELAY_SECRET, PORT, RELAY_INSECURE).start()
         print(f"Встроенный туннель: релей {RELAY_HOST}:{RELAY_PORT}, комната {RELAY_ROOM}", flush=True)

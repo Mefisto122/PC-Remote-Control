@@ -3,6 +3,7 @@
 
   const $ = (selector, root) => (root || document).querySelector(selector);
   const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
+  let deferredInstallPrompt = null;
   const state = {
     token: sessionStorage.getItem("jarvis_session") || "",
     view: "dashboard",
@@ -68,6 +69,23 @@
     return error.message || "Операция не выполнена";
   }
 
+  function setOffline(offline) {
+    const banner = $("#offlineBanner");
+    if (banner) banner.hidden = !offline;
+  }
+
+  async function installPwa() {
+    if (!deferredInstallPrompt) return;
+    const prompt = deferredInstallPrompt;
+    deferredInstallPrompt = null;
+    const button = $("#installPwa");
+    if (button) button.hidden = true;
+    prompt.prompt();
+    try {
+      await prompt.userChoice;
+    } catch (_) { }
+  }
+
   function clearSession() {
     state.token = "";
     sessionStorage.removeItem("jarvis_session");
@@ -102,7 +120,9 @@
     let response;
     try {
       response = await fetch(path, opts);
+      setOffline(false);
     } catch (error) {
+      setOffline(true);
       const networkError = new Error("Нет связи с компьютером");
       networkError.name = error && error.name === "AbortError" ? "AbortError" : "TypeError";
       throw networkError;
@@ -349,6 +369,7 @@
       if (state.controlPreviewLive) captureControlPreview();
     }
     if (name === "routines") loadRoutines();
+    if (name === "control") loadClipboardHistory();
     if (name === "files") loadFiles();
     if (name === "system") { loadSystem(); loadBrightness(); }
     if (name === "settings") { renderInfo(); loadRemote(false); loadMemory(); }
@@ -576,6 +597,7 @@
     state.routineEditingId = routine ? routine.id : "";
     $("#routineBuilderTitle").textContent = routine ? "Редактирование сценария" : "Новый сценарий";
     $("#routineName").value = routine ? routine.name : "";
+    $("#routineSchedule").value = routine && routine.schedule ? routine.schedule : "";
     const container = $("#routineSteps");
     container.textContent = "";
     if (routine && Array.isArray(routine.steps) && routine.steps.length) {
@@ -628,6 +650,12 @@
       card.appendChild(head);
       const preview = document.createElement("div");
       preview.className = "routine-preview";
+      if (routine.schedule) {
+        const schedule = document.createElement("span");
+        schedule.className = "routine-schedule";
+        schedule.textContent = "Расписание: " + routine.schedule;
+        preview.appendChild(schedule);
+      }
       (routine.steps || []).forEach((step) => {
         const chip = document.createElement("span");
         chip.textContent = routineStepLabel(step);
@@ -659,7 +687,7 @@
     const button = $("#routineSave");
     button.disabled = true;
     try {
-      const result = await post("/api/routines", { id: state.routineEditingId, name: name, steps: steps });
+      const result = await post("/api/routines", { id: state.routineEditingId, name: name, schedule: $("#routineSchedule").value || "", steps: steps });
       toast(result.detail || "Сценарий сохранён");
       resetRoutineBuilder();
       await loadRoutines();
@@ -766,6 +794,7 @@
       const result = await api("/api/clipboard");
       $("#clipboardText").value = result.text || "";
       toast(result.text ? "Текст получен с ПК" : "Буфер обмена ПК пуст");
+      loadClipboardHistory();
     } catch (error) {
       toast(formatError(error), "error");
     }
@@ -777,6 +806,7 @@
     try {
       await post("/api/clipboard", { text: text });
       toast("Текст отправлен в буфер обмена ПК");
+      loadClipboardHistory();
     } catch (error) {
       toast(formatError(error), "error");
     }
@@ -791,6 +821,61 @@
     } catch (_) {
       $("#clipboardText").select();
       toast("Выделите текст и скопируйте его сочетанием клавиш", "error");
+    }
+  }
+
+  function renderClipboardHistory(items) {
+    const box = $("#clipboardHistory");
+    if (!box) return;
+    box.textContent = "";
+    if (!items.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-state";
+      empty.textContent = "История появится после отправки или получения текста";
+      box.appendChild(empty);
+      return;
+    }
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "clipboard-history-row";
+      const use = document.createElement("button");
+      use.type = "button";
+      use.className = "clipboard-history-use";
+      use.title = "Подставить текст в поле";
+      const preview = item.text.length > 180 ? item.text.slice(0, 180) + "…" : item.text;
+      use.textContent = preview;
+      use.addEventListener("click", () => {
+        $("#clipboardText").value = item.text;
+        toast("Текст из истории подставлен");
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-button";
+      remove.title = "Удалить запись";
+      remove.setAttribute("aria-label", "Удалить запись");
+      remove.appendChild(icon("trash"));
+      remove.addEventListener("click", () => deleteClipboardHistoryItem(item.id));
+      row.appendChild(use);
+      row.appendChild(remove);
+      box.appendChild(row);
+    });
+  }
+
+  async function loadClipboardHistory() {
+    try {
+      const result = await api("/api/clipboard/history");
+      renderClipboardHistory(Array.isArray(result.items) ? result.items : []);
+    } catch (error) {
+      if (state.token) toast(formatError(error), "error");
+    }
+  }
+
+  async function deleteClipboardHistoryItem(id) {
+    try {
+      await api("/api/clipboard/history?id=" + encodeURIComponent(id), { method: "DELETE" });
+      await loadClipboardHistory();
+    } catch (error) {
+      toast(formatError(error), "error");
     }
   }
 
@@ -1278,6 +1363,25 @@
     }
   }
 
+  async function adjustBrightness(delta) {
+    try {
+      const result = await post("/api/brightness", { delta });
+      const level = Number(result.brightness);
+      const slider = $("#brightnessSlider");
+      const value = $("#brightnessValue");
+      const hint = $("#brightnessHint");
+      if (Number.isFinite(level)) {
+        if (slider) slider.value = String(Math.max(0, Math.min(100, Math.round(level))));
+        if (value) value.textContent = Math.round(level) + "%";
+      }
+      if (hint) hint.textContent = result.detail || "Яркость изменена";
+      toast(result.detail || "Яркость изменена");
+    } catch (error) {
+      toast(formatError(error), "error");
+      loadBrightness();
+    }
+  }
+
   function renderApps(apps) {
     const grid = $("#appGrid");
     grid.textContent = "";
@@ -1575,8 +1679,8 @@
     if (levelMatch) { await changeVolume(Math.max(0, Math.min(100, Number(levelMatch[1])))); return; }
     const brightnessMatch = command.match(/(?:яркость|свет)\s+(?:на\s+)?(\d{1,3})\s*(?:%|процент(?:а|ов)?)?$/);
     if (brightnessMatch) { await changeBrightness(Math.max(0, Math.min(100, Number(brightnessMatch[1])))); return; }
-    if (/ярче|поприбавь свет/.test(command)) { await changeBrightness(Math.min(100, Number($("#brightnessSlider").value) + 10)); return; }
-    if (/темнее|потемнее|убавь свет/.test(command)) { await changeBrightness(Math.max(0, Number($("#brightnessSlider").value) - 10)); return; }
+    if (/ярче|ярчи|ярчей|светлее|светлей|поприбавь свет|увеличь яркость|подними яркость|прибавь яркость/.test(command)) { await adjustBrightness(10); return; }
+    if (/темнее|потемнее|темней|мрачнее|убавь свет|уменьши яркость|снизь яркость|опусти яркость/.test(command)) { await adjustBrightness(-10); return; }
     if (/включи.*(?:музык|яндекс музык)/.test(command)) {
       try {
         const result = await post("/api/open", { app: "yandex_music_play", query: "" });
@@ -1713,6 +1817,7 @@
     $("#clipboardGet").addEventListener("click", getClipboard);
     $("#clipboardSend").addEventListener("click", sendClipboard);
     $("#clipboardCopy").addEventListener("click", copyClipboardToBrowser);
+    $("#clipboardHistoryRefresh").addEventListener("click", loadClipboardHistory);
     $("#fileInput").addEventListener("change", (event) => uploadFiles(Array.from(event.target.files || [])));
     $("#refreshFiles").addEventListener("click", loadFiles);
     $("#refreshSystem").addEventListener("click", loadSystem);
@@ -1733,6 +1838,7 @@
     $("#accentB").addEventListener("input", () => applyPalette($("#accentA").value, $("#accentB").value, true));
     $$("#palettePresets .palette-dot").forEach((button) => button.addEventListener("click", () => applyPalette(button.dataset.accent, button.dataset.accent2, true)));
     $("#paletteReset").addEventListener("click", () => applyPalette("#5de7ff", "#9875ff", true));
+    $("#installPwa").addEventListener("click", installPwa);
     $("#remoteStart").addEventListener("click", startRemote);
     $("#remoteStop").addEventListener("click", stopRemote);
     $("#copyRemoteUrl").addEventListener("click", copyRemote);
@@ -1770,6 +1876,23 @@
     resetRoutineBuilder();
     startAtmosphere();
     updateClock();
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    window.addEventListener("offline", () => setOffline(true));
+    window.addEventListener("online", () => setOffline(false));
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      deferredInstallPrompt = event;
+      const button = $("#installPwa");
+      if (button) button.hidden = false;
+    });
+    window.addEventListener("appinstalled", () => {
+      deferredInstallPrompt = null;
+      const button = $("#installPwa");
+      if (button) button.hidden = true;
+    });
+    if (!navigator.onLine) setOffline(true);
     if (state.token) enterApp();
     else showLogin();
   }

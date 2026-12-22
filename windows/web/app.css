@@ -375,6 +375,11 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible, label:focus
 .clipboard-panel textarea { width: 100%; min-height: 88px; resize: vertical; padding: 12px 13px; border: 1px solid var(--line); border-radius: 13px; outline: 0; color: var(--text); background: rgba(3, 9, 18, .48); }
 .clipboard-panel textarea:focus { border-color: color-mix(in srgb, var(--cyan) 55%, transparent); }
 .clipboard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.clipboard-history-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.clipboard-history { display: flex; flex-direction: column; gap: 6px; max-height: 190px; margin-top: 8px; overflow-y: auto; }
+.clipboard-history-row { display: flex; align-items: center; gap: 6px; }
+.clipboard-history-use { min-width: 0; flex: 1; padding: 8px 10px; overflow: hidden; border: 1px solid rgba(146, 211, 255, .09); border-radius: 10px; color: #b9cadb; background: rgba(3, 9, 18, .25); cursor: pointer; font-size: 11px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.clipboard-history-use:hover { border-color: var(--line-strong); color: #fff; background: rgba(18, 35, 56, .6); }
 .hotkey-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-top: 12px; }
 .hotkey-grid button, .power-grid button { padding: 10px 6px; border: 1px solid var(--line); border-radius: 11px; color: #b8c9d9; background: rgba(18, 32, 52, .44); cursor: pointer; font-size: 11px; transition: .2s; }
 .hotkey-grid button:hover, .power-grid button:hover { border-color: var(--line-strong); color: #fff; background: rgba(28, 49, 76, .7); }
@@ -452,6 +457,7 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible, label:focus
 .routine-card-actions .icon-button { width: 34px; height: 34px; }
 .routine-preview { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
 .routine-preview span { padding: 4px 7px; border-radius: 7px; color: #aebfd0; background: rgba(146, 211, 255, .07); font-size: 10px; }
+.routine-preview .routine-schedule { color: var(--cyan); background: rgba(93, 231, 255, .12); }
 .memory-row { display: flex; align-items: flex-start; gap: 10px; }
 .memory-row span { min-width: 0; flex: 1; color: #c6d5e2; font-size: 12px; overflow-wrap: anywhere; }
 .memory-row .icon-button { width: 32px; height: 32px; }
@@ -474,6 +480,7 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible, label:focus
 .palette-fields { display: flex; gap: 10px; }
 .palette-fields label { display: flex; align-items: center; gap: 8px; flex: 1; color: var(--muted); font-size: 11px; }
 .palette-fields input[type="color"] { width: 44px; height: 34px; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: rgba(3, 9, 18, .48); cursor: pointer; }
+.pwa-install { margin-top: 14px; }
 .memory-card .inline-form { margin: 11px 0 12px; }
 
 /* Settings */
@@ -516,6 +523,7 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible, label:focus
 .danger-button { color: #fff; background: linear-gradient(135deg, #ff7b88, #e65363); box-shadow: 0 9px 24px rgba(230, 83, 99, .22); }
 .sidebar-scrim { position: fixed; inset: 0; z-index: 11; background: rgba(1, 4, 10, .66); }
 .mobile-dock { display: none; }
+.offline-banner { position: fixed; z-index: 40; top: 10px; left: 50%; max-width: calc(100vw - 24px); padding: 8px 14px; border: 1px solid rgba(250, 190, 90, .45); border-radius: 99px; color: #ffe2a8; background: rgba(31, 22, 8, .94); box-shadow: 0 10px 28px rgba(0, 0, 0, .35); font-size: 11px; text-align: center; transform: translateX(-50%); }
 .screenshot-dialog { width: min(1100px, calc(100vw - 28px)); max-height: 94dvh; padding: 18px; overflow: hidden; border-radius: 24px; color: var(--text); }
 .screenshot-dialog::backdrop { background: rgba(1, 4, 10, .84); }
 .screenshot-head, .screenshot-foot { display: flex; align-items: center; justify-content: space-between; gap: 14px; }

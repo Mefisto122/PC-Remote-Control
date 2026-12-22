@@ -56,6 +56,9 @@ class FakeJarvis:
         self.calls.append(("brightness", int(level), monitor_index))
         return {"ok": True, "brightness": int(level), "supported": True, "monitors": [{"index": 1, "supported": True, "brightness": int(level)}], "detail": f"Яркость установлена: {int(level)}%"}
 
+    def adjust_brightness(self, delta, monitor_index=None):
+        return self.set_brightness(max(0, min(100, 50 + int(delta))), monitor_index)
+
 
 def main() -> int:
     failures = []
@@ -119,6 +122,13 @@ def main() -> int:
         except Exception as exc:
             check("mobile web scroll css", False, str(exc))
 
+        try:
+            with urllib.request.urlopen(base + "/sw.js", context=ctx, timeout=15) as resp:
+                service_worker = resp.read().decode("utf-8")
+            check("offline service worker is served", resp.status == 200 and "jarvis-shell-v" in service_worker)
+        except Exception as exc:
+            check("offline service worker", False, str(exc))
+
         steps = [
             {"action": "volume", "value": "35"},
             {"action": "media_playpause", "value": ""},
@@ -144,8 +154,19 @@ def main() -> int:
         status, invalid = call("POST", "/api/routines", {"name": "Плохой", "steps": [{"action": "powershell", "value": "x"}]}, token)
         check("routine rejects unknown actions", status == 400, f"{status} {invalid}")
 
-        status, updated = call("POST", "/api/routines", {"id": routine_id, "name": "Тестовый вечер 2", "steps": [{"action": "minimize_all"}]}, token)
-        check("routine updated", status == 200 and updated.get("routine", {}).get("name") == "Тестовый вечер 2", f"{status} {updated}")
+        status, bad_schedule = call("POST", "/api/routines", {"name": "Плохое время", "schedule": "25:99", "steps": [{"action": "minimize_all"}]}, token)
+        check("routine rejects invalid schedule", status == 400, f"{status} {bad_schedule}")
+
+        status, updated = call("POST", "/api/routines", {"id": routine_id, "name": "Тестовый вечер 2", "schedule": "07:30", "steps": [{"action": "minimize_all"}]}, token)
+        check("routine updated with schedule", status == 200 and updated.get("routine", {}).get("name") == "Тестовый вечер 2" and updated.get("routine", {}).get("schedule") == "07:30", f"{status} {updated}")
+
+        due = server._due_scheduled_routines(server.datetime.datetime(2026, 12, 23, 7, 30))
+        check("scheduled routine becomes due at its minute", any(item.get("id") == routine_id for item in due), str(due))
+        not_due = server._due_scheduled_routines(server.datetime.datetime(2026, 12, 23, 7, 31))
+        check("scheduled routine waits for its time", all(item.get("id") != routine_id for item in not_due), str(not_due))
+        server._mark_routine_scheduled(routine_id, "2026-12-23")
+        repeated = server._due_scheduled_routines(server.datetime.datetime(2026, 12, 23, 7, 30))
+        check("scheduled routine runs once per day", all(item.get("id") != routine_id for item in repeated), str(repeated))
 
         status, ran_min = call("POST", "/api/routines/run", {"id": routine_id}, token)
         check("minimize_all routine step works", status == 200 and ("minimize_all",) in fake.calls, f"{status} {ran_min}")
@@ -166,6 +187,12 @@ def main() -> int:
         status, sent = call("POST", "/api/clipboard", {"text": "Привет с телефона"}, token)
         status2, received = call("GET", "/api/clipboard", token=token)
         check("clipboard round trip", status == 200 and status2 == 200 and received.get("text") == "Привет с телефона", f"{status} {status2} {received}")
+        status, history = call("GET", "/api/clipboard/history", token=token)
+        items = history.get("items", []) if isinstance(history, dict) else []
+        check("clipboard history remembers text", status == 200 and any(item.get("text") == "Привет с телефона" for item in items), f"{status} {history}")
+        if items:
+            status, removed = call("DELETE", "/api/clipboard/history?id=" + items[0].get("id", ""), token=token)
+            check("clipboard history item deleted", status == 200 and removed.get("ok") is True, f"{status} {removed}")
 
         status, bright = call("GET", "/api/brightness", token=token)
         check("brightness read", status == 200 and bright.get("brightness") == 50, f"{status} {bright}")
@@ -178,6 +205,25 @@ def main() -> int:
         httpd.server_close()
 
     if real_jarvis is not None and getattr(real_jarvis, "IS_WINDOWS", False):
+        class FakeDxva2:
+            @staticmethod
+            def GetMonitorBrightness(handle, minimum, current, maximum):
+                minimum._obj.value = 10
+                current._obj.value = 60
+                maximum._obj.value = 100
+                return True
+
+        ok, minimum, current, maximum = real_jarvis._read_brightness(FakeDxva2(), 1)
+        check(
+            "brightness read uses Windows min/current/max order",
+            ok is True and (minimum, current, maximum) == (10, 60, 100),
+            f"{(ok, minimum, current, maximum)}",
+        )
+        check(
+            "brightness is normalized to percent",
+            real_jarvis._brightness_percent(60, 10, 100) == 56,
+        )
+
         shown = []
         positions = []
         topmost_state = {"value": False}
