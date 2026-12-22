@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "9.0.2"
+VERSION = "9.0.3"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -2518,13 +2518,19 @@ class WebRemoteAccess:
             "-o", "ServerAliveCountMax=3", "-o", "ExitOnForwardFailure=yes",
             "-R", f"80:127.0.0.1:{bridge_port}", "nokey@localhost.run",
         ]
-        process = subprocess.Popen(command, **self._popen_kwargs())
+        # localhost.run prints the assigned public hostname to stdout while SSH
+        # diagnostics go to stderr. Merge both streams; otherwise the ready URL
+        # is discarded and the UI stays in "starting" forever.
+        kwargs = self._popen_kwargs()
+        kwargs["stdout"] = subprocess.PIPE
+        kwargs["stderr"] = subprocess.STDOUT
+        process = subprocess.Popen(command, **kwargs)
         with self._lock:
             self._process = process
         self._start_startup_watchdog(process, 40.0)
-        if process.stderr is None:
+        if process.stdout is None:
             raise RuntimeError("Не удалось открыть журнал резервного туннеля")
-        for raw_line in process.stderr:
+        for raw_line in process.stdout:
             line = self.ANSI_RE.sub("", raw_line).strip()
             if not line:
                 continue
