@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "9.0.1"
+VERSION = "9.0.2"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -2260,9 +2260,15 @@ class WebRemoteAccess:
     # links in the SSH banner also contain localhost.run and must not be mistaken
     # for the tunnel URL.
     SSH_URL_RE = re.compile(
-        r"https://[a-z0-9][a-z0-9.-]*\.(?:localhost\.run|lhr\.life|lhr\.run)",
+        r"(?:https://)?([a-z0-9][a-z0-9.-]*\.(?:localhost\.run|lhr\.life|lhr\.run))",
         re.I,
     )
+    SSH_RESERVED_HOSTS = {
+        "localhost.run", "www.localhost.run", "admin.localhost.run", "docs.localhost.run",
+        "api.localhost.run", "status.localhost.run", "support.localhost.run", "blog.localhost.run",
+        "lhr.life", "app.lhr.life", "www.lhr.life", "admin.lhr.life", "docs.lhr.life",
+        "lhr.run", "app.lhr.run", "www.lhr.run", "admin.lhr.run", "docs.lhr.run",
+    }
     ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
     def __init__(self) -> None:
@@ -2526,9 +2532,11 @@ class WebRemoteAccess:
                 self._last_lines.append(re.sub(r"https?://\S+", "[адрес]", line)[:240])
             match = self.SSH_URL_RE.search(line)
             if match and not self._stopping:
-                url = match.group(0).rstrip("/.,")
+                url = match.group(1).rstrip("/.,")
+                if not url.lower().startswith("https://"):
+                    url = "https://" + url
                 host = (urlparse(url).hostname or "").lower()
-                if host != "localhost.run" and not host.startswith("docs."):
+                if host not in self.SSH_RESERVED_HOSTS and not host.startswith("docs."):
                     self._detected_url = url
                     self._set("online", "Внешний доступ работает", url)
         return_code = process.wait()
