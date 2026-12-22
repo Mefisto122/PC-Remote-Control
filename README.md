@@ -1,4 +1,4 @@
-# PC Remote Control 8.1.0 — JARVIS CORE
+# PC Remote Control 9.0.0 — JARVIS AETHER
 
 Единая собственная система управления своим Windows-компьютером с Android-телефона (Samsung). Состоит из двух частей одного продукта:
 

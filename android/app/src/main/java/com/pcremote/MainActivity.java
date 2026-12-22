@@ -328,6 +328,11 @@ public class MainActivity extends Activity {
         installCrashHandler();
         prefs = getSharedPreferences("pc_remote", MODE_PRIVATE);
         Ui.setPalette(prefs.getInt("accent_palette", 0));
+        if (prefs.getBoolean("accent_custom", false)) {
+            Ui.setCustomPalette(prefs.getInt("custom_a", 79), prefs.getInt("custom_b", 168), prefs.getInt("custom_c", 255));
+        } else {
+            Ui.clearCustomPalette();
+        }
         // 7.1: passive microphone caused Google's recognizer chime and occasional false wake-ups.
         // One-time safe defaults: voice starts only after an explicit tap. The user can re-enable
         // wake mode in the Voice screen at any time.
@@ -573,12 +578,13 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         aurora = ui.auroraBg();
         root.setBackground(aurora);
-        root.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(10));
+        root.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(10));
         return root;
     }
 
     private LinearLayout topBar(String title, String subtitle, final Runnable onBack, final Runnable onMenu) {
         LinearLayout bar = ui.row();
+        bar.setPadding(0, ui.dp(2), 0, ui.dp(6));
         ImageView back = ui.iconButton(R.drawable.ic_back, 44, Ui.STYLE_SURFACE);
         back.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { onBack.run(); }
@@ -586,7 +592,7 @@ public class MainActivity extends Activity {
         bar.addView(back);
         LinearLayout titles = ui.column();
         titles.setPadding(ui.dp(12), 0, ui.dp(8), 0);
-        TextView t = ui.bold(title, 18, ui.text());
+        TextView t = ui.display(title, 24, ui.text());
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         titles.addView(t);
@@ -663,7 +669,144 @@ public class MainActivity extends Activity {
         Profile.saveAll(this, profiles);
     }
 
+    /** Launch screen: living JARVIS identity, saved computers and a single clear connect action. */
     private void showDevices() {
+        stopMonitor();
+        stopRelay();
+        heroStatusView = null;
+        heroBadgeView = null;
+        heroInfoView = null;
+        screen = SCREEN_DEVICES;
+        profiles = Profile.loadAll(this);
+        LinearLayout root = screenRoot();
+
+        GlowCard hero = new GlowCard(this, 36f, ui.whiteGlow());
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        hero.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(18));
+        hero.setBackground(ui.aurora(34));
+        hero.setElevation(ui.dp(7));
+        JarvisCoreView launchCore = createJarvisCore();
+        launchCore.setState(profiles.isEmpty() ? JarvisCoreView.STATE_OFFLINE : JarvisCoreView.STATE_IDLE);
+        launchCore.setRunning(true);
+        launchCore.setContentDescription("JARVIS ULTIMATE");
+        hero.addView(launchCore, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(176)));
+        TextView brand = ui.bold("JARVIS ULTIMATE", 23, ui.text());
+        brand.setLetterSpacing(0.16f);
+        brand.setGravity(Gravity.CENTER);
+        hero.addView(brand);
+        TextView tagline = ui.text("PC REMOTE CONTROL · ANDROID", 11.5f, ui.accent());
+        tagline.setLetterSpacing(0.12f);
+        tagline.setGravity(Gravity.CENTER);
+        tagline.setPadding(0, ui.dp(5), 0, 0);
+        hero.addView(tagline);
+        LinearLayout heroBadges = ui.row();
+        heroBadges.setGravity(Gravity.CENTER);
+        heroBadges.setPadding(0, ui.dp(12), 0, 0);
+        heroBadges.addView(ui.badge("HTTPS", ui.success(), ui.successSoft()));
+        View gap = new View(this);
+        gap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
+        heroBadges.addView(gap);
+        heroBadges.addView(ui.badge("ГОЛОС", ui.accent(), ui.accentSoft()));
+        View gap2 = new View(this);
+        gap2.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
+        heroBadges.addView(gap2);
+        heroBadges.addView(ui.badge("3D CORE", ui.accent2(), ui.violetSoft()));
+        hero.addView(heroBadges);
+        root.addView(hero);
+
+        LinearLayout list = addScroll(root, 1);
+        if (profiles.isEmpty()) {
+            LinearLayout empty = ui.card();
+            empty.setGravity(Gravity.CENTER);
+            empty.addView(ui.iconBox(R.drawable.ic_computer, ui.accent(), ui.accentSoft(), 64, 32, 22));
+            TextView title = ui.bold("Подключите свой компьютер", 18, ui.text());
+            title.setGravity(Gravity.CENTER);
+            title.setPadding(0, ui.dp(12), 0, ui.dp(4));
+            empty.addView(title);
+            TextView sub = ui.text("Нажмите «Добавить компьютер» и введите адрес и PIN из окна сервера на ПК.", 12.5f, ui.muted());
+            sub.setGravity(Gravity.CENTER);
+            empty.addView(sub);
+            list.addView(empty);
+        } else {
+            TextView section = ui.section("Мои компьютеры");
+            list.addView(section);
+        }
+
+        for (final Profile p : profiles) {
+            LinearLayout box = ui.card();
+            LinearLayout head = ui.row();
+            head.addView(ui.iconBox(R.drawable.ic_computer, ui.accent(), ui.accentSoft(), 48, 24, 16));
+            LinearLayout info = ui.column();
+            info.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+            TextView name = ui.bold(p.name == null || p.name.isEmpty() ? p.url : p.name, 17, ui.text());
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(name);
+            TextView url = ui.text(p.hasRelay() ? "через релей · " + p.relayHost : p.url, 12.5f, ui.muted());
+            url.setSingleLine(true);
+            url.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(url);
+            head.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            head.addView(ui.badge(p.hasRelay() ? "РЕЛЕЙ" : "LAN", ui.accent(), ui.accentSoft()));
+            box.addView(head);
+            if (p.mac != null && !p.mac.isEmpty()) {
+                TextView mac = ui.text("Wake-on-LAN: " + p.mac, 12, ui.muted());
+                mac.setPadding(0, ui.dp(8), 0, 0);
+                box.addView(mac);
+            }
+            LinearLayout actions = ui.row();
+            TextView connect = ui.primary("Подключиться", R.drawable.ic_link);
+            connect.setOnClickListener(v -> openProfile(p));
+            ui.addWeighted(actions, connect, 1.45f);
+            TextView editBtn = ui.secondary("Изменить", R.drawable.ic_tune);
+            editBtn.setOnClickListener(v -> showConnect(p, false));
+            ui.addWeighted(actions, editBtn, 1f);
+            box.addView(actions);
+            LinearLayout actions2 = ui.row();
+            TextView delete = ui.secondary("Удалить", 0);
+            delete.setTextColor(ui.danger());
+            delete.setCompoundDrawableTintList(ColorStateList.valueOf(ui.danger()));
+            delete.setOnClickListener(v -> confirmDeleteProfile(p));
+            ui.addWeighted(actions2, delete, 1f);
+            if (p.mac != null && !p.mac.isEmpty()) {
+                TextView wol = ui.soft("Разбудить", R.drawable.ic_bolt);
+                wol.setOnClickListener(v -> wakeOnLan(p.mac, hostOf(p.url)));
+                ui.addWeighted(actions2, wol, 1f);
+            }
+            box.addView(actions2);
+            list.addView(box);
+        }
+
+        LinearLayout bottom = ui.column();
+        bottom.setPadding(0, ui.dp(4), 0, 0);
+        TextView add = ui.primary("Добавить компьютер", R.drawable.ic_add);
+        add.setOnClickListener(v -> {
+            Profile p = new Profile();
+            p.id = Profile.newId();
+            p.deviceId = Profile.newId();
+            showConnect(p, true);
+        });
+        bottom.addView(add);
+        LinearLayout quick = ui.row();
+        final boolean darkNow = dark;
+        TextView themeBtn = ui.secondary(darkNow ? "Светлая тема" : "Тёмная тема", darkNow ? R.drawable.ic_sun : R.drawable.ic_moon);
+        themeBtn.setOnClickListener(v -> applyThemePreference(!darkNow));
+        ui.addWeighted(quick, themeBtn, 1f);
+        TextView settingsBtn = ui.secondary("Настройки", R.drawable.ic_tune);
+        settingsBtn.setOnClickListener(v -> showSettings());
+        ui.addWeighted(quick, settingsBtn, 1f);
+        bottom.addView(quick);
+        root.addView(bottom);
+
+        TextView info = ui.caption("Защищённое HTTPS-соединение · голос · разблокировка · экран · файлы");
+        info.setGravity(Gravity.CENTER);
+        info.setPadding(0, ui.dp(2), 0, 0);
+        root.addView(info);
+        setScreen(root);
+    }
+
+    private void showDevicesLegacy() {
         stopMonitor();
         stopRelay();
         heroStatusView = null;
@@ -866,7 +1009,206 @@ public class MainActivity extends Activity {
         return row;
     }
 
+    /** Settings: product-style control center with visual palette studio and custom gradient. */
     private void showSettings() {
+        screen = SCREEN_SETTINGS;
+        LinearLayout root = screenRoot();
+        root.addView(topBar("Настройки", "Оформление, доступ и ИИ", new Runnable() {
+            @Override public void run() { showDevices(); }
+        }, null));
+        LinearLayout body = addScroll(root, 1);
+
+        LinearLayout hero = ui.heroCard();
+        LinearLayout connRow = ui.row();
+        connRow.addView(ui.iconBox(R.drawable.ic_monitor, ui.accent(), ui.accentSoft(), 52, 26, 18));
+        LinearLayout connTexts = ui.column();
+        connTexts.setPadding(ui.dp(13), 0, ui.dp(8), 0);
+        String pcName = profile != null && profile.name != null && !profile.name.isEmpty() ? profile.name : "Нет активного подключения";
+        connTexts.addView(ui.bold(pcName, 17, ui.text()));
+        String pcUrl = profile != null ? profile.url : "Подключитесь к компьютеру на главном экране";
+        TextView urlView = ui.text(pcUrl, 12, ui.muted());
+        urlView.setSingleLine(true);
+        urlView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        connTexts.addView(urlView);
+        connRow.addView(connTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        connRow.addView(ui.badge(connected ? "● ONLINE" : "○ OFFLINE", connected ? ui.success() : ui.danger(), connected ? ui.successSoft() : ui.dangerSoft()));
+        hero.addView(connRow);
+        LinearLayout heroBtns = ui.row();
+        heroBtns.setPadding(0, ui.dp(12), 0, 0);
+        TextView browserPanel = ui.primary("JARVIS в браузере", R.drawable.ic_link);
+        browserPanel.setOnClickListener(v -> openBrowserPanel());
+        ui.addWeighted(heroBtns, browserPanel, 1.3f);
+        TextView check = ui.secondary("Проверить связь", R.drawable.ic_refresh);
+        check.setOnClickListener(v -> checkConnectionNow());
+        ui.addWeighted(heroBtns, check, 1f);
+        hero.addView(heroBtns);
+        body.addView(hero);
+
+        body.addView(ui.section("Палитра и градиент"));
+        LinearLayout paletteCard = ui.card();
+        paletteCard.addView(ui.text("Готовые стили меняют акценты кнопок, ядра JARVIS, навигации и карточек.", 12.5f, ui.muted()));
+        String[] paletteNames = {"Аврора", "Океан", "Закат", "Лес", "Графит", "Небула", "Ember", "Лёд"};
+        for (int rowIndex = 0; rowIndex < 4; rowIndex++) {
+            LinearLayout paletteRow = ui.row();
+            paletteRow.setPadding(0, ui.dp(8), 0, 0);
+            for (int col = 0; col < 2; col++) {
+                final int index = rowIndex * 2 + col;
+                int[] p = Ui.palette(index);
+                int c1 = Color.rgb(p[0], p[1], p[2]);
+                int c2 = Color.rgb(p[3], p[4], p[5]);
+                boolean selected = !prefs.getBoolean("accent_custom", false) && prefs.getInt("accent_palette", 0) == index;
+                LinearLayout option = ui.column();
+                option.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
+                option.setBackground(ui.rounded(selected ? ui.accentSoft() : ui.surface2(), 20, selected ? c1 : ui.border(), selected ? 2 : 1));
+                View preview = new View(this);
+                preview.setBackground(ui.gradient(c1, c2, 13));
+                option.addView(preview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(40)));
+                LinearLayout labelRow = ui.row();
+                labelRow.setPadding(0, ui.dp(8), 0, 0);
+                TextView label = ui.bold(paletteNames[index], 13, ui.text());
+                labelRow.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (selected) labelRow.addView(ui.badge("✓", c1, ui.accentSoft()));
+                option.addView(labelRow);
+                option.setOnClickListener(v -> {
+                    prefs.edit().putInt("accent_palette", index).putBoolean("accent_custom", false).apply();
+                    Ui.clearCustomPalette();
+                    Ui.setPalette(index);
+                    Toast.makeText(this, "Палитра: " + paletteNames[index], Toast.LENGTH_SHORT).show();
+                    recreate();
+                });
+                ui.pressable(option);
+                ui.addWeighted(paletteRow, option, 1f);
+            }
+            paletteCard.addView(paletteRow);
+        }
+        body.addView(paletteCard);
+
+        body.addView(ui.section("Свой градиент"));
+        LinearLayout customCard = ui.card();
+        customCard.addView(ui.text("Два ползунка задают цвет начала и конца. Нажмите «Применить», чтобы перекрасить всё приложение и ядро.", 12.5f, ui.muted()));
+        final View customPreview = new View(this);
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48));
+        cpLp.setMargins(0, ui.dp(12), 0, ui.dp(8));
+        customCard.addView(customPreview, cpLp);
+        final int startHue = prefs.getInt("custom_hue_a", 188);
+        final int endHue = prefs.getInt("custom_hue_b", 278);
+        final int[] chosen = {startHue, endHue};
+        final TextView hueLabel = ui.text("", 12, ui.muted());
+        Runnable updatePreview = new Runnable() {
+            @Override public void run() {
+                int c1 = Color.HSVToColor(new float[]{chosen[0] % 360, 0.78f, 1f});
+                int c2 = Color.HSVToColor(new float[]{chosen[1] % 360, 0.76f, 1f});
+                int c3 = Color.HSVToColor(new float[]{(chosen[1] + 62) % 360, 0.74f, 1f});
+                customPreview.setBackground(ui.gradient(c1, c2, 18));
+                hueLabel.setText("Начало " + chosen[0] + "°  →  Конец " + chosen[1] + "°");
+            }
+        };
+        customCard.addView(hueLabel);
+        SeekBar hueA = new SeekBar(this);
+        hueA.setMax(359); hueA.setProgress(startHue);
+        hueA.setProgressTintList(ColorStateList.valueOf(ui.accent()));
+        hueA.setThumbTintList(ColorStateList.valueOf(ui.accent()));
+        hueA.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
+        hueA.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int value, boolean fromUser) { chosen[0] = value; updatePreview.run(); }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        customCard.addView(hueA);
+        SeekBar hueB = new SeekBar(this);
+        hueB.setMax(359); hueB.setProgress(endHue);
+        hueB.setProgressTintList(ColorStateList.valueOf(ui.accent2()));
+        hueB.setThumbTintList(ColorStateList.valueOf(ui.accent2()));
+        hueB.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
+        hueB.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int value, boolean fromUser) { chosen[1] = value; updatePreview.run(); }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        customCard.addView(hueB);
+        updatePreview.run();
+        LinearLayout customBtns = ui.row();
+        TextView applyCustom = ui.primary("Применить градиент", R.drawable.ic_check);
+        applyCustom.setOnClickListener(v -> {
+            int c1 = Color.HSVToColor(new float[]{chosen[0] % 360, 0.78f, 1f});
+            int c2 = Color.HSVToColor(new float[]{chosen[1] % 360, 0.76f, 1f});
+            int c3 = Color.HSVToColor(new float[]{(chosen[1] + 62) % 360, 0.74f, 1f});
+            prefs.edit().putBoolean("accent_custom", true)
+                    .putInt("custom_hue_a", chosen[0]).putInt("custom_hue_b", chosen[1])
+                    .putInt("custom_a", c1).putInt("custom_b", c2).putInt("custom_c", c3).apply();
+            Ui.setCustomPalette(c1, c2, c3);
+            Toast.makeText(this, "Свой градиент применён", Toast.LENGTH_SHORT).show();
+            recreate();
+        });
+        ui.addWeighted(customBtns, applyCustom, 1.4f);
+        TextView resetCustom = ui.secondary("Сбросить", R.drawable.ic_refresh);
+        resetCustom.setOnClickListener(v -> {
+            prefs.edit().putBoolean("accent_custom", false).apply();
+            Ui.clearCustomPalette();
+            recreate();
+        });
+        ui.addWeighted(customBtns, resetCustom, 1f);
+        customCard.addView(customBtns);
+        body.addView(customCard);
+
+        body.addView(ui.section("Интерфейс"));
+        LinearLayout themeCard = ui.card();
+        themeCard.addView(switchRow("Тёмная тема", "Тёмное или светлое оформление", dark, value -> applyThemePreference(value)));
+        themeCard.addView(ui.divider());
+        themeCard.addView(switchRow("Вибрация при нажатии", "Лёгкий тактильный отклик", prefs.getBoolean("haptics", true), value -> {
+            prefs.edit().putBoolean("haptics", value).apply();
+            Ui.haptics = value;
+        }));
+        body.addView(themeCard);
+
+        body.addView(ui.section("Подключение"));
+        LinearLayout connCard = ui.card();
+        connCard.addView(switchRow("Уведомления о связи", "Сообщать о потере и восстановлении соединения", prefs.getBoolean("notifications", true), value -> prefs.edit().putBoolean("notifications", value).apply()));
+        connCard.addView(ui.divider());
+        connCard.addView(switchRow("Автоподключение", "Подключаться к последнему ПК при запуске", prefs.getBoolean("auto_connect", true), value -> prefs.edit().putBoolean("auto_connect", value).apply()));
+        body.addView(connCard);
+
+        body.addView(ui.section("ИИ-помощник"));
+        LinearLayout aiCard = ui.card();
+        aiCard.addView(ui.text("OpenAI-совместимый API. Ключ хранится только на телефоне. Если поля пустые, свободный диалог выключен.", 12.5f, ui.muted()));
+        final EditText aiUrl = ui.edit("https://openrouter.ai/api/v1/chat/completions", prefs.getString("ai_url", "https://openrouter.ai/api/v1/chat/completions"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        final EditText aiModel = ui.edit("Модель, например google/gemini-2.0-flash-lite-001", prefs.getString("ai_model", ""), InputType.TYPE_CLASS_TEXT);
+        final EditText aiKey = ui.edit("API-ключ", prefs.getString("ai_key", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        aiCard.addView(ui.caption("Адрес API (chat/completions)")); aiCard.addView(aiUrl);
+        aiCard.addView(ui.caption("Модель")); aiCard.addView(aiModel);
+        aiCard.addView(ui.caption("API-ключ")); aiCard.addView(aiKey);
+        TextView loadModels = ui.secondary("Получить список моделей", R.drawable.ic_refresh);
+        loadModels.setOnClickListener(v -> fetchAiModels(aiUrl, aiModel, aiKey));
+        aiCard.addView(loadModels);
+        TextView saveAi = ui.primary("Сохранить настройки ИИ", R.drawable.ic_check);
+        saveAi.setOnClickListener(v -> {
+            prefs.edit().putString("ai_url", aiUrl.getText().toString().trim()).putString("ai_model", aiModel.getText().toString().trim()).putString("ai_key", aiKey.getText().toString().trim()).putBoolean("ai_enabled", true).apply();
+            Toast.makeText(this, aiConfigured() ? "ИИ-помощник включён" : "ИИ-помощник выключен (нужны адрес, модель и ключ)", Toast.LENGTH_SHORT).show();
+        });
+        aiCard.addView(saveAi);
+        body.addView(aiCard);
+
+        body.addView(ui.section("Обновления и приложение"));
+        LinearLayout updCard = ui.card();
+        final TextView updStatus = ui.text("Версия сервера: " + (serverVersion.isEmpty() ? "—" : serverVersion) + ". Сервер умеет обновляться автоматически.", 12.5f, ui.muted());
+        updCard.addView(updStatus);
+        TextView checkUpd = ui.secondary("Проверить обновление сервера", R.drawable.ic_refresh);
+        checkUpd.setOnClickListener(v -> checkServerUpdate(updStatus));
+        updCard.addView(checkUpd);
+        final TextView appUpdStatus = ui.text("Приложение проверяет обновления раз в 12 часов и устанавливает APK через системное окно Android.", 12.5f, ui.muted());
+        appUpdStatus.setPadding(0, ui.dp(10), 0, ui.dp(4));
+        updCard.addView(appUpdStatus);
+        TextView checkAppUpd = ui.secondary("Проверить обновление приложения", R.drawable.ic_refresh);
+        checkAppUpd.setOnClickListener(v -> checkAppUpdate(false, appUpdStatus));
+        updCard.addView(checkAppUpd);
+        TextView about = ui.text("PC Remote Control · JARVIS ULTIMATE · версия " + appVersion(), 12, ui.muted());
+        about.setPadding(ui.dp(4), ui.dp(16), 0, ui.dp(6));
+        updCard.addView(about);
+        body.addView(updCard);
+        setScreen(root);
+    }
+
+    private void showSettingsLegacy() {
         screen = SCREEN_SETTINGS;
         LinearLayout root = screenRoot();
         root.addView(topBar("Настройки", null, new Runnable() {
@@ -1243,7 +1585,87 @@ public class MainActivity extends Activity {
         setScreen(root);
     }
 
+    /** Connection setup: a calm, guided form with local-network and internet access separated. */
     private void showConnect(final Profile p, boolean isNew) {
+        stopMonitor();
+        screen = SCREEN_CONNECT;
+        LinearLayout root = screenRoot();
+        root.addView(topBar(isNew ? "Новый компьютер" : "Подключение", isNew ? "Сервер PC Remote Control на ПК" : p.name, () -> showDevices(), null));
+        LinearLayout body = addScroll(root, 1);
+
+        GlowCard intro = new GlowCard(this, 32f, ui.whiteGlow());
+        intro.setOrientation(LinearLayout.VERTICAL);
+        intro.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
+        intro.setBackground(ui.aurora(30));
+        intro.setElevation(ui.dp(5));
+        LinearLayout introRow = ui.row();
+        introRow.addView(ui.iconBox(R.drawable.ic_link, ui.accent(), ui.accentSoft(), 52, 26, 18));
+        LinearLayout introTexts = ui.column();
+        introTexts.setPadding(ui.dp(13), 0, 0, 0);
+        introTexts.addView(ui.bold("Защищённое подключение", 17, ui.text()));
+        introTexts.addView(ui.text("Введите данные из окна сервера на компьютере", 12, ui.muted()));
+        introRow.addView(introTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        intro.addView(introRow);
+        body.addView(intro);
+
+        body.addView(ui.section("Компьютер"));
+        LinearLayout form = ui.card();
+        form.addView(ui.caption("Название"));
+        final EditText nameInput = ui.edit("Например, Домашний ПК", p.name, InputType.TYPE_CLASS_TEXT);
+        form.addView(nameInput);
+        form.addView(ui.caption("Адрес сервера в локальной сети"));
+        final EditText urlInput = ui.edit("https://192.168.1.20:8765", p.url, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        form.addView(urlInput);
+        form.addView(ui.caption("PIN из окна сервера на ПК"));
+        final EditText pinInput = ui.edit("6–12 цифр", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        form.addView(pinInput);
+        body.addView(form);
+
+        body.addView(ui.section("Интернет и дополнительные функции"));
+        LinearLayout extra = ui.card();
+        extra.addView(ui.caption("Код подключения через интернет (необязательно)"));
+        final EditText relayInput = ui.edit("PCR1|релей|9443|комната|секрет", p.relayCode(), InputType.TYPE_CLASS_TEXT);
+        extra.addView(relayInput);
+        extra.addView(ui.caption("MAC-адрес для Wake-on-LAN (необязательно)"));
+        final EditText macInput = ui.edit("AA:BB:CC:DD:EE:FF", p.mac, InputType.TYPE_CLASS_TEXT);
+        extra.addView(macInput);
+        extra.addView(ui.text("Если указан код подключения, адрес вводить не нужно — связь пойдёт через встроенный релей. При первом подключении приложение покажет код сертификата: сравните его с кодом в окне сервера. PIN нигде не сохраняется.", 12, ui.muted()));
+        body.addView(extra);
+
+        connectStatus = ui.text("", 13.5f, ui.muted());
+        connectStatus.setPadding(ui.dp(4), ui.dp(10), ui.dp(4), ui.dp(4));
+        body.addView(connectStatus);
+        TextView connect = ui.primary("Подключиться", R.drawable.ic_link);
+        connect.setOnClickListener(v -> {
+            String url = ApiClient.normalizeUrl(urlInput.getText().toString());
+            String pin = pinInput.getText().toString().trim();
+            String name = nameInput.getText().toString().trim();
+            String code = relayInput.getText().toString().trim();
+            Profile relayCheck = new Profile();
+            if (!relayCheck.setRelayCode(code)) { setConnectStatus("Неверный код подключения. Формат: PCR1|хост|порт|комната|секрет", true); return; }
+            boolean hasRelay = relayCheck.hasRelay();
+            if (url.isEmpty() && !hasRelay) { setConnectStatus("Введите адрес сервера или код подключения через интернет", true); return; }
+            if (!pin.matches("[0-9]{6,12}")) { setConnectStatus("PIN должен содержать от 6 до 12 цифр", true); return; }
+            if (hasRelay) {
+                p.relayHost = relayCheck.relayHost; p.relayPort = relayCheck.relayPort;
+                p.relayRoom = relayCheck.relayRoom; p.relaySecret = relayCheck.relaySecret;
+                if (url.isEmpty()) url = "relay://" + relayCheck.relayHost;
+            } else {
+                p.relayHost = ""; p.relayRoom = ""; p.relaySecret = "";
+            }
+            p.url = url;
+            p.name = name.isEmpty() ? (hasRelay ? relayCheck.relayHost : hostOf(url)) : name;
+            p.mac = macInput.getText().toString().trim();
+            if (p.id == null || p.id.isEmpty()) p.id = Profile.newId();
+            if (p.deviceId == null || p.deviceId.isEmpty()) p.deviceId = Profile.newId();
+            saveProfile(p);
+            attemptConnect(p, pin);
+        });
+        body.addView(connect);
+        setScreen(root);
+    }
+
+    private void showConnectLegacy(final Profile p, boolean isNew) {
         stopMonitor();
         screen = SCREEN_CONNECT;
         LinearLayout root = screenRoot();
@@ -1708,7 +2130,123 @@ public class MainActivity extends Activity {
     // Screen: control
     // ------------------------------------------------------------------
 
+    private JarvisCoreView createJarvisCore() {
+        JarvisCoreView core = new JarvisCoreView(this);
+        core.setAccentColors(ui.accent(), ui.accent2(), ui.teal());
+        return core;
+    }
+
+    /** AETHER shell: one dark command canvas, a floating glass dock and a living JARVIS core. */
     private void showControl() {
+        stopMonitor();
+        screen = SCREEN_CONTROL;
+        if (profile == null || client == null) { showDevices(); return; }
+        uploadPendingCrash();
+        postUiDelayed(this::maybeAutoCheckAppUpdate, 4000);
+        final String installError = prefs.getString("last_install_error", "");
+        if (!installError.isEmpty()) {
+            prefs.edit().remove("last_install_error").apply();
+            reportClientLog("APP_INSTALL " + installError);
+            postUiDelayed(() -> {
+                try {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Установка обновления")
+                            .setMessage(installError + "\n\nЕсли APK подписан другим ключом, удалите приложение и установите новый APK вручную один раз — дальше обновления будут ставиться сами.")
+                            .setPositiveButton("OK", null).show();
+                } catch (Throwable ignored) { }
+            }, 1200);
+        }
+
+        LinearLayout root = screenRoot();
+        tabsAnimated = false;
+        homeMode = true;
+
+        LinearLayout header = ui.row();
+        header.setPadding(ui.dp(2), 0, ui.dp(2), 0);
+        LinearLayout logoBox = ui.iconBox(R.drawable.ic_remote, ui.onAccent(), ui.accent(), 48, 24, 16);
+        logoBox.setBackground(ui.heroGradient(16));
+        header.addView(logoBox);
+        LinearLayout titles = ui.column();
+        titles.setPadding(ui.dp(13), 0, ui.dp(8), 0);
+        TextView appTitle = ui.bold("JARVIS", 21, ui.text());
+        appTitle.setLetterSpacing(0.18f);
+        titles.addView(appTitle);
+        statusView = ui.text("Проверка связи…", 12.5f, ui.muted());
+        statusView.setSingleLine(true);
+        titles.addView(statusView);
+        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView browser = ui.iconButton(R.drawable.ic_link, 44, Ui.STYLE_SURFACE);
+        browser.setContentDescription("JARVIS в браузере");
+        browser.setOnClickListener(v -> openBrowserPanel());
+        header.addView(browser);
+        ImageView menu = ui.iconButton(R.drawable.ic_tune, 44, Ui.STYLE_SURFACE);
+        LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44));
+        menuLp.setMargins(ui.dp(8), 0, 0, 0);
+        header.addView(menu, menuLp);
+        menu.setOnClickListener(v -> showControlMenu());
+        root.addView(header);
+
+        actionStatusView = ui.text("●  Готово к работе", 12.5f, ui.muted());
+        actionStatusView.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        actionStatusView.setBackground(ui.rounded(ui.surface(), 18, ui.border(), 1));
+        actionStatusView.setSingleLine(true);
+        actionStatusView.setEllipsize(TextUtils.TruncateAt.END);
+        actionStatusView.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_history, 0, 0, 0);
+        actionStatusView.setCompoundDrawablePadding(ui.dp(8));
+        actionStatusView.setCompoundDrawableTintList(ColorStateList.valueOf(ui.muted()));
+        actionStatusView.setOnClickListener(v -> showLogDialog());
+        LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stripLp.setMargins(0, ui.dp(12), 0, ui.dp(2));
+        root.addView(actionStatusView, stripLp);
+
+        bannerBox = ui.column();
+        root.addView(bannerBox);
+        appUpdateBanner = ui.row();
+        appUpdateBanner.setVisibility(View.GONE);
+        appUpdateBanner.setBackground(ui.rounded(ui.accentSoft(), 18, ui.accent(), 1));
+        appUpdateBanner.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        LinearLayout.LayoutParams ubLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ubLp.setMargins(0, ui.dp(8), 0, 0);
+        appUpdateBanner.setLayoutParams(ubLp);
+        appUpdateBannerText = ui.bold("Доступно обновление приложения", 13, ui.accent());
+        appUpdateBanner.addView(appUpdateBannerText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView ubIcon = new ImageView(this);
+        ubIcon.setImageResource(R.drawable.ic_download);
+        ubIcon.setImageTintList(ColorStateList.valueOf(ui.accent()));
+        appUpdateBanner.addView(ubIcon, new LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)));
+        appUpdateBanner.setOnClickListener(v -> checkAppUpdate(false, null));
+        ui.pressable(appUpdateBanner);
+        root.addView(appUpdateBanner);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.setClipToPadding(false);
+        contentBox = ui.column();
+        contentBox.setPadding(0, ui.dp(4), 0, ui.dp(26));
+        scroll.addView(contentBox);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setGravity(Gravity.CENTER);
+        navBar.setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5));
+        navBar.setBackground(ui.glass(30));
+        navBar.setElevation(ui.dp(10));
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        navLp.setMargins(0, ui.dp(8), 0, 0);
+        root.addView(navBar, navLp);
+
+        setScreen(root);
+        statusKnown = false;
+        renderTabs();
+        renderTab();
+        updateBanner();
+        setConnection(connected, connected ? "Подключено" : "Проверка связи…");
+        startMonitor();
+    }
+
+    private void showControlLegacy() {
         stopMonitor();
         screen = SCREEN_CONTROL;
         if (profile == null || client == null) { showDevices(); return; }
@@ -2015,18 +2553,27 @@ public class MainActivity extends Activity {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
-        item.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
-        item.setBackground(selected ? ui.rounded(ui.accentSoft(), 18) : ui.ripple(ui.surface(), 18, 0));
+        boolean center = iconRes == R.drawable.ic_mic;
+        item.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(7));
+        if (center) {
+            item.setBackground(selected
+                    ? ui.gradientRipple(ui.accent(), ui.accent2(), 24)
+                    : ui.ripple(ui.surface2(), 24, ui.border()));
+        } else {
+            item.setBackground(selected ? ui.rounded(ui.accentSoft(), 20, ui.blend(ui.accentSoft(), ui.accent(), 0.36f), 1)
+                    : ui.ripple(Color.TRANSPARENT, 20, 0));
+        }
         item.setClickable(true);
         item.setFocusable(true);
         ImageView icon = new ImageView(this);
         icon.setImageResource(iconRes);
-        icon.setImageTintList(ColorStateList.valueOf(selected ? ui.accent() : ui.muted()));
-        item.addView(icon, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
-        TextView t = ui.text(label, 10.5f, selected ? ui.accent() : ui.muted());
+        int iconColor = center ? (selected ? ui.onAccent() : ui.accent()) : (selected ? ui.accent() : ui.muted());
+        icon.setImageTintList(ColorStateList.valueOf(iconColor));
+        item.addView(icon, new LinearLayout.LayoutParams(ui.dp(center ? 24 : 22), ui.dp(center ? 24 : 22)));
+        TextView t = ui.text(label, 10.5f, center ? iconColor : (selected ? ui.accent() : ui.muted()));
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, ui.dp(3), 0, 0);
-        if (selected) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        if (selected || center) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         item.addView(t);
         ui.pressable(item);
         item.setOnClickListener(v -> onClick.run());
@@ -2120,12 +2667,17 @@ public class MainActivity extends Activity {
             return;
         }
         LinearLayout head = ui.row();
+        head.setPadding(ui.dp(2), ui.dp(4), ui.dp(2), ui.dp(8));
         ImageView back = ui.iconButton(R.drawable.ic_back, 42, Ui.STYLE_SURFACE);
         back.setOnClickListener(v -> goHome());
         head.addView(back);
-        TextView sectionTitle = ui.bold(TAB_TITLES[Math.max(0, Math.min(currentTab, TAB_TITLES.length - 1))], 20, ui.text());
-        sectionTitle.setPadding(ui.dp(12), 0, 0, 0);
-        head.addView(sectionTitle);
+        LinearLayout sectionTitles = ui.column();
+        sectionTitles.setPadding(ui.dp(12), 0, 0, 0);
+        TextView sectionTitle = ui.display(TAB_TITLES[Math.max(0, Math.min(currentTab, TAB_TITLES.length - 1))], 25, ui.text());
+        sectionTitles.addView(sectionTitle);
+        String[] subtitles = {"Управление курсором", "Текст и клавиши", "Музыка и звук", "Windows и питание", "Передача файлов", "Компьютер и вход", "Экран в реальном времени", "JARVIS Voice", "Мониторы и окна", "Связь и задержка"};
+        sectionTitles.addView(ui.text(subtitles[Math.max(0, Math.min(currentTab, subtitles.length - 1))], 11.5f, ui.muted()));
+        head.addView(sectionTitles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         contentBox.addView(head);
         switch (currentTab) {
             case 0: buildMouseTab(); break;
@@ -2164,7 +2716,238 @@ public class MainActivity extends Activity {
 
     // -- Home dashboard -------------------------------------------------
 
+    /** Home: full-width living core, compact PC telemetry and a two-column command grid. */
     private void buildHome() {
+        GlowCard deck = new GlowCard(this, 36f, ui.whiteGlow());
+        deck.setOrientation(LinearLayout.VERTICAL);
+        deck.setGravity(Gravity.CENTER_HORIZONTAL);
+        deck.setPadding(ui.dp(16), ui.dp(15), ui.dp(16), ui.dp(17));
+        deck.setBackground(ui.aurora(34));
+        deck.setElevation(ui.dp(7));
+        LinearLayout deckTop = ui.row();
+        deckTop.addView(ui.badge("● ЯДРО АКТИВНО", ui.accent(), ui.accentSoft()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView live = ui.badge("LIVE 3D", ui.text(), ui.blend(ui.surface2(), ui.accent2(), 0.18f));
+        deckTop.addView(live);
+        deck.addView(deckTop);
+
+        JarvisCoreView deckCore = createJarvisCore();
+        deckCore.setRunning(true);
+        deckCore.setState(lastCoreState);
+        deckCore.setContentDescription("Живое 3D-ядро JARVIS — открыть голосовое управление");
+        homeCore = deckCore;
+        LinearLayout.LayoutParams coreLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(278));
+        coreLp.setMargins(0, ui.dp(2), 0, 0);
+        deck.addView(deckCore, coreLp);
+
+        homeVoiceHint = ui.bold("JARVIS готов слушать", 17, ui.text());
+        homeVoiceHint.setGravity(Gravity.CENTER);
+        homeVoiceHint.setLetterSpacing(0.03f);
+        deck.addView(homeVoiceHint);
+        TextView coreSub = ui.text("Коснитесь ядра или скажите «Джарвис»", 12.5f, ui.muted());
+        coreSub.setGravity(Gravity.CENTER);
+        coreSub.setPadding(0, ui.dp(5), 0, 0);
+        deck.addView(coreSub);
+        deck.setOnClickListener(v -> openTab(7));
+        ui.pressable(deck);
+        contentBox.addView(deck);
+
+        final String[] sceneNames = {"Рабочий режим", "Музыка", "Кино", "Тихий вечер"};
+        final String[] sceneCommands = {
+                "Открой браузер, открой Telegram, включи звук",
+                "Включи Яндекс Музыку, включи любую песню, сделай звук на 45 процентов",
+                "Открой YouTube, сделай звук на 65 процентов",
+                "Пауза, выключи звук, сверни все окна"
+        };
+        HorizontalScrollView sceneScroll = new HorizontalScrollView(this);
+        sceneScroll.setHorizontalScrollBarEnabled(false);
+        sceneScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout sceneRow = ui.row();
+        sceneRow.setPadding(0, ui.dp(2), ui.dp(8), ui.dp(2));
+        for (int i = 0; i < sceneNames.length; i++) {
+            final int which = i;
+            TextView scene = ui.chip(sceneNames[i], R.drawable.ic_bolt);
+            scene.setSingleLine(true);
+            scene.setOnClickListener(v -> {
+                Toast.makeText(this, "Сценарий: " + sceneNames[which], Toast.LENGTH_SHORT).show();
+                handleVoiceCommand(sceneCommands[which], false);
+            });
+            sceneRow.addView(scene);
+        }
+        sceneScroll.addView(sceneRow);
+        LinearLayout.LayoutParams sceneLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sceneLp.setMargins(0, ui.dp(4), 0, ui.dp(4));
+        contentBox.addView(sceneScroll, sceneLp);
+
+        LinearLayout hero = ui.heroCard();
+        LinearLayout top = ui.row();
+        heroCube = new HoloCubeView(this, ui.accent(), ui.accent2(), ui.teal());
+        heroCube.setRunning(true);
+        heroCube.setContentDescription("Компьютер");
+        top.addView(heroCube, new LinearLayout.LayoutParams(ui.dp(70), ui.dp(70)));
+        LinearLayout texts = ui.column();
+        texts.setPadding(ui.dp(14), 0, ui.dp(8), 0);
+        pcCardName = ui.display(profile.name == null || profile.name.isEmpty() ? profile.url : profile.name, 23, ui.text());
+        pcCardName.setSingleLine(true);
+        pcCardName.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(pcCardName);
+        pcCardOs = ui.text("Windows · определение…", 12, ui.muted());
+        pcCardOs.setPadding(0, ui.dp(2), 0, 0);
+        pcCardOs.setSingleLine(true);
+        pcCardOs.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(pcCardOs);
+        top.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pcCardBadge = ui.badge("● ONLINE", ui.success(), ui.successSoft());
+        top.addView(pcCardBadge);
+        hero.addView(top);
+        LinearLayout chips = ui.row();
+        chips.setPadding(0, ui.dp(14), 0, 0);
+        dashLatencyView = ui.badge("— мс", ui.accent(), ui.accentSoft());
+        chips.addView(dashLatencyView);
+        View gap = new View(this);
+        gap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(8), ui.dp(1)));
+        chips.addView(gap);
+        dashStateView = ui.badge("ПРОВЕРКА", ui.muted(), ui.surface2());
+        chips.addView(dashStateView);
+        hero.addView(chips);
+        heroInfoView = ui.text("Проверяю состояние компьютера…", 12, ui.muted());
+        heroInfoView.setSingleLine(true);
+        heroInfoView.setEllipsize(TextUtils.TruncateAt.END);
+        heroInfoView.setPadding(0, ui.dp(9), 0, 0);
+        hero.addView(heroInfoView);
+        pcCardInfo = ui.text("", 1, Color.TRANSPARENT);
+        contentBox.addView(hero);
+        updateHero();
+        parallaxView = hero;
+        applyParallax();
+
+        contentBox.addView(ui.section("Живая телеметрия"));
+        LinearLayout sys = ui.card();
+        LinearLayout metrics = ui.row();
+        metrics.setGravity(Gravity.TOP);
+        LinearLayout cpuCol = ui.column();
+        cpuCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        dashCpuGauge = ui.gauge("Процессор", ui.accent());
+        cpuCol.addView(dashCpuGauge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(112)));
+        dashCpuSub = ui.text("нет данных", 10.5f, ui.muted());
+        dashCpuSub.setGravity(Gravity.CENTER);
+        cpuCol.addView(dashCpuSub);
+        ui.addWeighted(metrics, cpuCol, 1f);
+        LinearLayout ramCol = ui.column();
+        ramCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        dashRamGauge = ui.gauge("Память", ui.accent2());
+        ramCol.addView(dashRamGauge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(112)));
+        dashRamSub = ui.text("нет данных", 10.5f, ui.muted());
+        dashRamSub.setGravity(Gravity.CENTER);
+        ramCol.addView(dashRamSub);
+        ui.addWeighted(metrics, ramCol, 1f);
+        LinearLayout diskCol = ui.column();
+        diskCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        dashDiskGauge = ui.gauge("Диск C:", ui.teal());
+        diskCol.addView(dashDiskGauge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(112)));
+        dashDiskSub = ui.text("нет данных", 10.5f, ui.muted());
+        dashDiskSub.setGravity(Gravity.CENTER);
+        diskCol.addView(dashDiskSub);
+        ui.addWeighted(metrics, diskCol, 1f);
+        sys.addView(metrics);
+        sys.addView(ui.divider());
+        LinearLayout monLine = ui.row();
+        monLine.addView(ui.iconBox(R.drawable.ic_monitor, ui.teal(), ui.tealSoft(), 36, 18, 12));
+        dashMonitorInfo = ui.text("Мониторы: нет данных", 12.5f, ui.text());
+        dashMonitorInfo.setPadding(ui.dp(10), 0, ui.dp(8), 0);
+        dashMonitorInfo.setSingleLine(true);
+        dashMonitorInfo.setEllipsize(TextUtils.TruncateAt.END);
+        monLine.addView(dashMonitorInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dashMonitorBadge = ui.badge("—", ui.muted(), ui.surface2());
+        monLine.addView(dashMonitorBadge);
+        sys.addView(monLine);
+        LinearLayout upLine = ui.row();
+        upLine.setPadding(0, ui.dp(10), 0, 0);
+        upLine.addView(ui.iconBox(R.drawable.ic_bolt, ui.warning(), ui.amberSoft(), 36, 18, 12));
+        dashUptimeValue = ui.text("Включён: нет данных", 12.5f, ui.text());
+        dashUptimeValue.setPadding(ui.dp(10), 0, 0, 0);
+        upLine.addView(dashUptimeValue, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sys.addView(upLine);
+        contentBox.addView(sys);
+
+        contentBox.addView(ui.section("Сейчас играет"));
+        LinearLayout music = ui.card();
+        LinearLayout mRow = ui.row();
+        mRow.addView(ui.iconBox(R.drawable.ic_play, ui.accent(), ui.accentSoft(), 50, 24, 18));
+        LinearLayout mTexts = ui.column();
+        mTexts.setPadding(ui.dp(13), 0, ui.dp(8), 0);
+        dashMusicTitle = ui.bold("Нет данных", 15.5f, ui.text());
+        dashMusicTitle.setSingleLine(true);
+        dashMusicTitle.setEllipsize(TextUtils.TruncateAt.END);
+        mTexts.addView(dashMusicTitle);
+        dashMusicSub = ui.text("Запустите музыку на ПК — покажу трек", 12, ui.muted());
+        dashMusicSub.setSingleLine(true);
+        dashMusicSub.setEllipsize(TextUtils.TruncateAt.END);
+        mTexts.addView(dashMusicSub);
+        mRow.addView(mTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        music.addView(mRow);
+        LinearLayout mBtns = ui.row();
+        mBtns.setPadding(0, ui.dp(12), 0, 0);
+        TextView prev = ui.secondary("◀", 0);
+        prev.setOnClickListener(v -> { key("prevtrack"); postUiDelayed(() -> { if (dashGen > 0) startDashboardPolling(); }, 700); });
+        ui.addWeighted(mBtns, prev, 1f);
+        TextView pp = ui.primary("Пауза / Пуск", 0);
+        pp.setOnClickListener(v -> { key("playpause"); postUiDelayed(() -> { if (dashGen > 0) startDashboardPolling(); }, 700); });
+        ui.addWeighted(mBtns, pp, 1.45f);
+        TextView next = ui.secondary("▶", 0);
+        next.setOnClickListener(v -> { key("nexttrack"); postUiDelayed(() -> { if (dashGen > 0) startDashboardPolling(); }, 700); });
+        ui.addWeighted(mBtns, next, 1f);
+        music.addView(mBtns);
+        contentBox.addView(music);
+
+        contentBox.addView(ui.section("Быстрый доступ"));
+        LinearLayout quickRow = ui.row();
+        LinearLayout lockTile = ui.tile(R.drawable.ic_lock, "Блок", Ui.STYLE_SURFACE);
+        lockTile.setOnClickListener(v -> action("lock"));
+        ui.addWeighted(quickRow, lockTile, 1f);
+        LinearLayout shotTile = ui.tile(R.drawable.ic_screen, "Скриншот", Ui.STYLE_TEAL);
+        shotTile.setOnClickListener(v -> action("screenshot"));
+        ui.addWeighted(quickRow, shotTile, 1f);
+        LinearLayout unlockTile = ui.tile(R.drawable.ic_unlock, "Войти", Ui.STYLE_SUCCESS);
+        unlockTile.setOnClickListener(v -> action("unlock"));
+        ui.addWeighted(quickRow, unlockTile, 1f);
+        LinearLayout sleepTile = ui.tile(R.drawable.ic_moon, "Сон", Ui.STYLE_AMBER);
+        sleepTile.setOnClickListener(v -> confirmPower("sleep", "Спящий режим", "Перевести компьютер в спящий режим?"));
+        ui.addWeighted(quickRow, sleepTile, 1f);
+        contentBox.addView(quickRow);
+
+        contentBox.addView(ui.section("Все инструменты"));
+        addFeatureRow(
+                featureTile("Мышь и тачпад", "Точное управление курсором", R.drawable.ic_mouse, ui.accent(), ui.accentSoft(), () -> openTab(0)),
+                featureTile("Клавиатура", "Текст, RU / EN и горячие клавиши", R.drawable.ic_keyboard, ui.accent2(), ui.violetSoft(), () -> openTab(1)));
+        addFeatureRow(
+                featureTile("Медиа", "Музыка и точная громкость", R.drawable.ic_play, ui.teal(), ui.tealSoft(), () -> openTab(2)),
+                featureTile("Питание", "Блокировка, сон и выключение", R.drawable.ic_power, ui.warning(), ui.amberSoft(), () -> openTab(3)));
+        addFeatureRow(
+                featureTile("Файлы", "Быстрая передача с телефона", R.drawable.ic_folder, ui.teal(), ui.tealSoft(), () -> openTab(4)),
+                featureTile("Компьютер", "Windows, буфер и автовход", R.drawable.ic_computer, ui.accent(), ui.accentSoft(), () -> openTab(5)));
+        addFeatureRow(
+                featureTile("Экран ПК", "Live-трансляция и клики", R.drawable.ic_screen, ui.accent2(), ui.violetSoft(), () -> openTab(6)),
+                featureTile("Мониторы", "Окна и рабочие столы", R.drawable.ic_monitor, ui.accent(), ui.accentSoft(), () -> openTab(8)));
+        addFeatureRow(
+                featureTile("Сеть", "Задержка и история связи", R.drawable.ic_link, ui.teal(), ui.tealSoft(), () -> openTab(9)),
+                featureTile("Журнал", "Последние действия JARVIS", R.drawable.ic_history, ui.accent2(), ui.violetSoft(), () -> showLogDialog()));
+
+        LinearLayout winCard = ui.card();
+        LinearLayout winHead = ui.row();
+        TextView winTitle = ui.bold("Активные приложения", 15.5f, ui.text());
+        winHead.addView(winTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView winMore = ui.bold("Все  →", 12, ui.accent());
+        winMore.setOnClickListener(v -> openTab(8));
+        winHead.addView(winMore);
+        winCard.addView(winHead);
+        dashWindowsBox = ui.column();
+        dashWindowsBox.setPadding(0, ui.dp(10), 0, 0);
+        dashWindowsBox.addView(ui.text("Загружаю список окон…", 13, ui.muted()));
+        winCard.addView(dashWindowsBox);
+        contentBox.addView(winCard);
+    }
+
+    private void buildHomeLegacy() {
         // ---------- 0. JARVIS 3D core: the single visual signature of the product ----------
         GlowCard commandDeck = new GlowCard(this, 26f, ui.whiteGlow());
         commandDeck.setOrientation(LinearLayout.VERTICAL);
@@ -2686,7 +3469,53 @@ public class MainActivity extends Activity {
         } catch (Exception e) { showActionError(e); }
     }
 
+    /** Screen: live desktop as the hero, with direct click, double-click and right-click. */
     private void buildScreenTab() {
+        LinearLayout stage = ui.heroCard();
+        stage.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(14));
+        LinearLayout head = ui.row();
+        head.addView(ui.badge("● LIVE SCREEN", ui.accent(), ui.accentSoft()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView refresh = ui.iconButton(R.drawable.ic_refresh, 42, Ui.STYLE_SURFACE);
+        refresh.setOnClickListener(v -> { stopScreenStream(); buildScreenTab(); });
+        head.addView(refresh);
+        stage.addView(head);
+        screenInfo = ui.text("Загрузка экрана…", 12.5f, ui.muted());
+        screenInfo.setPadding(ui.dp(4), ui.dp(10), 0, ui.dp(8));
+        stage.addView(screenInfo);
+
+        screenView = new ImageView(this);
+        screenView.setAdjustViewBounds(true);
+        screenView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        screenView.setBackground(ui.rounded(Color.BLACK, 22, ui.blend(ui.border(), ui.accent(), 0.35f), 1));
+        screenView.setMinimumHeight(ui.dp(220));
+        screenView.setClipToOutline(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, ui.dp(2), 0, ui.dp(8));
+        stage.addView(screenView, lp);
+
+        final GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onSingleTapConfirmed(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "left", 1); return true; }
+            @Override public boolean onDoubleTap(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "left", 2); return true; }
+            @Override public void onLongPress(MotionEvent e) { clickOnScreen(e.getX(), e.getY(), "right", 1); }
+        });
+        screenView.setOnTouchListener((v, event) -> detector.onTouchEvent(event));
+        contentBox.addView(stage);
+
+        LinearLayout actions = ui.row();
+        TextView refreshBtn = ui.primary("Обновить изображение", R.drawable.ic_refresh);
+        refreshBtn.setOnClickListener(v -> { stopScreenStream(); buildScreenTab(); });
+        ui.addWeighted(actions, refreshBtn, 1f);
+        contentBox.addView(actions);
+
+        LinearLayout hintCard = ui.card();
+        hintCard.addView(ui.bold("Управление экраном", 15, ui.text()));
+        hintCard.addView(ui.text("Нажатие — левый клик в точку · двойное нажатие — двойной клик · долгое нажатие — правый клик. Кадры обновляются автоматически.", 12.5f, ui.muted()));
+        contentBox.addView(hintCard);
+        startScreenStream();
+    }
+
+    private void buildScreenTabLegacy() {
         screenInfo = ui.text("Загрузка экрана…", 12.5f, ui.muted());
         screenInfo.setPadding(ui.dp(4), ui.dp(6), 0, ui.dp(4));
         contentBox.addView(screenInfo);
@@ -4317,7 +5146,224 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Voice: immersive core stage with a glass action dock and compact advanced controls. */
     private void buildVoiceTab() {
+        GlowCard hero = new GlowCard(this, 38f, ui.whiteGlow());
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        hero.setPadding(ui.dp(16), ui.dp(17), ui.dp(16), ui.dp(18));
+        hero.setBackground(ui.aurora(36));
+        hero.setElevation(ui.dp(8));
+
+        LinearLayout top = ui.row();
+        LinearLayout titles = ui.column();
+        TextView title = ui.bold("JARVIS VOICE", 22, ui.text());
+        title.setLetterSpacing(0.12f);
+        titles.addView(title);
+        titles.addView(ui.text("Нейроинтерфейс · Windows", 12, ui.muted()));
+        top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        jarvisAiBadge = ui.badge(aiConfigured() ? "● ИИ" : "○ ЛОКАЛЬНО",
+                aiConfigured() ? ui.accent() : ui.muted(), aiConfigured() ? ui.accentSoft() : ui.surface2());
+        top.addView(jarvisAiBadge);
+        hero.addView(top);
+
+        jarvisCore = createJarvisCore();
+        LinearLayout.LayoutParams coreLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(318));
+        coreLp.setMargins(0, ui.dp(6), 0, 0);
+        jarvisCore.setClickable(true);
+        jarvisCore.setContentDescription("3D-ядро JARVIS — нажмите, чтобы слушать или остановить");
+        jarvisCore.setOnClickListener(v -> toggleVoice());
+        jarvisCore.setState(!connected ? JarvisCoreView.STATE_OFFLINE : lastCoreState);
+        jarvisCore.setRunning(true);
+        hero.addView(jarvisCore, coreLp);
+
+        waveView = new WaveView(this, ui.accent());
+        LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44));
+        waveLp.setMargins(ui.dp(12), ui.dp(-8), ui.dp(12), ui.dp(2));
+        hero.addView(waveView, waveLp);
+
+        voiceStateView = ui.bold("Нажмите на ядро, чтобы начать", 15f, ui.text());
+        voiceStateView.setGravity(Gravity.CENTER);
+        hero.addView(voiceStateView);
+        voicePhraseView = ui.display("", 24, ui.text());
+        voicePhraseView.setGravity(Gravity.CENTER);
+        voicePhraseView.setPadding(ui.dp(6), ui.dp(9), ui.dp(6), 0);
+        hero.addView(voicePhraseView);
+        voiceResultView = ui.text("Скажите «Джарвис» после включения микрофона или коснитесь ядра.", 13, ui.muted());
+        voiceResultView.setGravity(Gravity.CENTER);
+        voiceResultView.setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(2));
+        voiceResultView.setLineSpacing(ui.dp(2), 1f);
+        hero.addView(voiceResultView);
+        contentBox.addView(hero);
+
+        LinearLayout dock = ui.card();
+        dock.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        TextView listenBtn = ui.primary("Слушать JARVIS", R.drawable.ic_mic);
+        listenBtn.setOnClickListener(v -> toggleVoice());
+        dock.addView(listenBtn);
+        LinearLayout voiceBtns = ui.row();
+        TextView stopBtn = ui.secondary("Стоп голоса", R.drawable.ic_stop);
+        stopBtn.setOnClickListener(v -> stopSpeaking());
+        ui.addWeighted(voiceBtns, stopBtn, 1f);
+        TextView repeatBtn = ui.secondary("Повторить", R.drawable.ic_refresh);
+        repeatBtn.setOnClickListener(v -> repeatLastCommand());
+        ui.addWeighted(voiceBtns, repeatBtn, 1f);
+        dock.addView(voiceBtns);
+        LinearLayout voiceBtns2 = ui.row();
+        TextView cancelBtn = ui.secondary("Отменить", R.drawable.ic_stop);
+        cancelBtn.setOnClickListener(v -> {
+            pendingPlan = null;
+            jarvis.clearPending();
+            autoRestartVoice = false;
+            wakeListening = false;
+            stopVoice();
+            if (voiceResultView != null) {
+                voiceResultView.setText("Отменено, сэр.");
+                voiceResultView.setTextColor(ui.text());
+            }
+            if (voiceStateView != null) {
+                voiceStateView.setText("Ожидание команды");
+                voiceStateView.setTextColor(ui.muted());
+            }
+        });
+        ui.addWeighted(voiceBtns2, cancelBtn, 1f);
+        TextView systemBtn = ui.secondary("Системный ввод", R.drawable.ic_mic);
+        systemBtn.setOnClickListener(v -> launchSystemVoiceDialog());
+        ui.addWeighted(voiceBtns2, systemBtn, 1f);
+        dock.addView(voiceBtns2);
+        contentBox.addView(dock);
+
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            LinearLayout permCard = ui.card();
+            permCard.addView(ui.bold("Нужен доступ к микрофону", 15, ui.warning()));
+            permCard.addView(ui.text("Без него JARVIS не услышит команду. Разрешение можно выдать только по нажатию.", 12.5f, ui.muted()));
+            TextView permBtn = ui.primary("Разрешить микрофон", R.drawable.ic_mic);
+            permBtn.setOnClickListener(v -> {
+                voiceStarting = false;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MIC);
+            });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.setMargins(0, ui.dp(10), 0, 0);
+            permCard.addView(permBtn, plp);
+            contentBox.addView(permCard);
+        }
+
+        contentBox.addView(ui.section("Сценарии одной кнопкой"));
+        final String[] sceneNames = {"Рабочий режим", "Музыка", "Кино", "Тихий вечер"};
+        final String[] sceneCommands = {
+                "Открой браузер, открой Telegram, включи звук",
+                "Включи Яндекс Музыку, включи любую песню, сделай звук на 45 процентов",
+                "Открой YouTube, сделай звук на 65 процентов",
+                "Пауза, выключи звук, сверни все окна"
+        };
+        LinearLayout scenesBox = ui.column();
+        LinearLayout sceneLine = null;
+        for (int i = 0; i < sceneNames.length; i++) {
+            if (i % 2 == 0) { sceneLine = ui.row(); scenesBox.addView(sceneLine); }
+            final int which = i;
+            TextView chip = ui.chip(sceneNames[i], R.drawable.ic_bolt);
+            chip.setOnClickListener(v -> handleVoiceCommand(sceneCommands[which], false));
+            ui.addWeighted(sceneLine, chip, 1f);
+        }
+        contentBox.addView(scenesBox);
+
+        contentBox.addView(ui.section("История команд"));
+        LinearLayout historyCard = ui.card();
+        voiceHistoryBox = ui.column();
+        historyCard.addView(voiceHistoryBox);
+        contentBox.addView(historyCard);
+        renderVoiceHistory();
+
+        contentBox.addView(ui.section("Настройки JARVIS"));
+        LinearLayout opts = ui.card();
+        wakeWordSwitch = addSwitchRow(opts, "Активация словом «Джарвис»",
+                "Микрофон ждёт точную фразу «Джарвис», затем слушает команду",
+                prefs.getBoolean("wake_enabled", false), value -> {
+                    prefs.edit().putBoolean("wake_enabled", value).apply();
+                    if (value) {
+                        prefs.edit().putBoolean("voice_continuous", true).apply();
+                        if (voiceContinuousSwitch != null) voiceContinuousSwitch.setChecked(true);
+                        autoRestartVoice = true;
+                        if (!voiceListening && screen == SCREEN_CONTROL && currentTab == 7) startVoice();
+                    } else {
+                        autoRestartVoice = prefs.getBoolean("voice_continuous", false);
+                    }
+                });
+        opts.addView(ui.divider());
+        voiceContinuousSwitch = addSwitchRow(opts, "Непрерывное прослушивание",
+                "Микрофон снова включается после каждой команды", prefs.getBoolean("voice_continuous", false), value -> {
+                    prefs.edit().putBoolean("voice_continuous", value).apply();
+                    autoRestartVoice = value;
+                    if (value && !voiceListening && screen == SCREEN_CONTROL && currentTab == 7) startVoice();
+                });
+        opts.addView(ui.divider());
+        voiceSpeakSwitch = addSwitchRow(opts, "Голосовой ответ", "JARVIS озвучивает ответы через динамик телефона", prefs.getBoolean("voice_speak", true), value -> prefs.edit().putBoolean("voice_speak", value).apply());
+        opts.addView(ui.divider());
+        aiSwitch = addSwitchRow(opts, "ИИ-агент",
+                aiHasConfig() ? "Свободная речь, контекст диалога и голосовые ответы" : "Сначала укажите API, модель и ключ в настройках",
+                aiHasConfig() && prefs.getBoolean("ai_enabled", true), value -> {
+                    if (value && !aiHasConfig()) {
+                        prefs.edit().putBoolean("ai_enabled", false).apply();
+                        if (aiSwitch != null) aiSwitch.setChecked(false);
+                        Toast.makeText(this, "ИИ не настроен: Настройки → ИИ-помощник", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    prefs.edit().putBoolean("ai_enabled", value).apply();
+                    if (jarvisAiBadge != null) {
+                        jarvisAiBadge.setText(aiConfigured() ? "● ИИ" : "○ ЛОКАЛЬНО");
+                        jarvisAiBadge.setTextColor(aiConfigured() ? ui.accent() : ui.muted());
+                        jarvisAiBadge.setBackground(ui.rounded(aiConfigured() ? ui.accentSoft() : ui.surface2(), 20));
+                    }
+                });
+        opts.addView(ui.divider());
+        addSwitchRow(opts, "ИИ через ПК", "Запросы идут через ваш компьютер, если мобильная сеть блокирует API", prefs.getBoolean("ai_via_pc", true), value -> prefs.edit().putBoolean("ai_via_pc", value).apply());
+        opts.addView(ui.divider());
+        LinearLayout aiRow = ui.row();
+        TextView testAiBtn = ui.soft("Проверить ИИ", R.drawable.ic_bolt);
+        testAiBtn.setOnClickListener(v -> testAi());
+        ui.addWeighted(aiRow, testAiBtn, 1f);
+        TextView resetAiBtn = ui.secondary("Сбросить диалог", R.drawable.ic_refresh);
+        resetAiBtn.setOnClickListener(v -> {
+            clearAiHistory();
+            if (voiceResultView != null) voiceResultView.setText("Контекст диалога очищен.");
+            Toast.makeText(this, "Контекст диалога очищен", Toast.LENGTH_SHORT).show();
+        });
+        ui.addWeighted(aiRow, resetAiBtn, 1f);
+        opts.addView(aiRow);
+        contentBox.addView(opts);
+
+        contentBox.addView(ui.section("Попробуйте сказать"));
+        LinearLayout examplesBox = ui.column();
+        LinearLayout line = null;
+        List<String> examples = Jarvis.examples();
+        for (int i = 0; i < examples.size(); i++) {
+            if (i % 2 == 0) { line = ui.row(); examplesBox.addView(line); }
+            final String example = examples.get(i);
+            TextView chip = ui.chip(example, 0);
+            chip.setOnClickListener(v -> handleVoiceCommand(example, false));
+            ui.addWeighted(line, chip, 1f);
+        }
+        if (line != null && examples.size() % 2 == 1) {
+            View spacer = new View(this);
+            ui.addWeighted(line, spacer, 1f);
+        }
+        contentBox.addView(examplesBox);
+
+        LinearLayout help = ui.card();
+        help.addView(ui.bold("JARVIS понимает", 15, ui.text()));
+        help.addView(ui.text("Приложения и сайты · окна и мониторы · громкость и музыка · файлы · питание и блокировка · скриншоты · свободный диалог с ИИ. Опасные действия требуют подтверждения.", 12.5f, ui.muted()));
+        help.addView(ui.text("Подсказка: «Джарвис, открой Telegram, перенеси его на второй монитор и сделай звук тише».", 12.5f, ui.accent()));
+        contentBox.addView(help);
+
+        autoRestartVoice = prefs.getBoolean("voice_continuous", false);
+        if (prefs.getBoolean("voice_speak", true)) initTts();
+        if (prefs.getBoolean("wake_enabled", false) && client != null && !voiceListening && !ttsSpeaking) {
+            autoRestartVoice = true;
+            uiHandler.postDelayed(() -> { if (screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) startVoice(); }, 500);
+        }
+    }
+
+    private void buildVoiceTabLegacy() {
         // --- JARVIS hero: core, AI status, live state ---
         LinearLayout hero = ui.heroCard();
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -4530,7 +5576,104 @@ public class MainActivity extends Activity {
 
     // -- Mouse tab ------------------------------------------------------
 
+    /** Mouse: a large glass touch surface, explicit click keys and live sensitivity. */
     private void buildMouseTab() {
+        GlowCard stage = new GlowCard(this, 34f, ui.whiteGlow());
+        stage.setOrientation(LinearLayout.VERTICAL);
+        stage.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        stage.setBackground(ui.aurora(32));
+        stage.setElevation(ui.dp(5));
+        LinearLayout stageHead = ui.row();
+        LinearLayout stageTitles = ui.column();
+        stageTitles.addView(ui.bold("ТОЧНЫЙ ТАЧПАД", 16, ui.text()));
+        stageTitles.addView(ui.text("Один палец — курсор · два пальца — прокрутка", 11.5f, ui.muted()));
+        stageHead.addView(stageTitles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        stageHead.addView(ui.badge("LIVE", ui.accent(), ui.accentSoft()));
+        stage.addView(stageHead);
+
+        TouchpadView pad = new TouchpadView(this, ui.blend(ui.border(), ui.accent(), 0.20f), ui.muted(), ui.accent());
+        float saved = prefs.getFloat("sensitivity", 1.8f);
+        pad.setSensitivity(saved);
+        pad.setBackground(ui.rounded(ui.surface(), 28, ui.blend(ui.border(), ui.accent(), 0.32f), 1));
+        pad.setElevation(ui.dp(2));
+        pad.setListener(new TouchpadView.Listener() {
+            @Override public void onMove(int dx, int dy) { move(dx, dy); }
+            @Override public void onTap(String actionName) { action(actionName); }
+            @Override public void onScroll(int clicks) { scroll(clicks); }
+            @Override public void onDrag(boolean pressed) { action(pressed ? "mousedown" : "mouseup"); }
+        });
+        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(332));
+        padLp.setMargins(0, ui.dp(14), 0, 0);
+        stage.addView(pad, padLp);
+        contentBox.addView(stage);
+
+        contentBox.addView(ui.section("Кнопки мыши"));
+        LinearLayout clicks = ui.row();
+        LinearLayout clickTile = ui.tile(R.drawable.ic_mouse, "ЛКМ", Ui.STYLE_PRIMARY);
+        clickTile.setOnClickListener(v -> action("click"));
+        ui.addWeighted(clicks, clickTile, 1f);
+        LinearLayout rightTile = ui.tile(R.drawable.ic_gesture, "ПКМ", Ui.STYLE_SURFACE);
+        rightTile.setOnClickListener(v -> action("rightclick"));
+        ui.addWeighted(clicks, rightTile, 1f);
+        LinearLayout doubleTile = ui.tile(R.drawable.ic_check, "Двойной", Ui.STYLE_SURFACE);
+        doubleTile.setOnClickListener(v -> action("doubleclick"));
+        ui.addWeighted(clicks, doubleTile, 1f);
+        contentBox.addView(clicks);
+        LinearLayout clickRow2 = ui.row();
+        LinearLayout middleTile = ui.tile(R.drawable.ic_bolt, "Средняя", Ui.STYLE_SURFACE);
+        middleTile.setOnClickListener(v -> action("middleclick"));
+        ui.addWeighted(clickRow2, middleTile, 1f);
+        LinearLayout dragTile = ui.tile(R.drawable.ic_gesture, "Зажать / отпустить", Ui.STYLE_SOFT);
+        dragTile.setOnClickListener(v -> {
+            if (Boolean.TRUE.equals(dragTile.getTag())) { action("mouseup"); dragTile.setTag(false); }
+            else { action("mousedown"); dragTile.setTag(true); }
+        });
+        ui.addWeighted(clickRow2, dragTile, 2f);
+        contentBox.addView(clickRow2);
+
+        contentBox.addView(ui.section("Прокрутка"));
+        LinearLayout scrollRow = ui.row();
+        TextView up = ui.secondary("↑  Вверх", 0);
+        up.setOnClickListener(v -> action("scrollup"));
+        ui.addWeighted(scrollRow, up, 1f);
+        TextView down = ui.secondary("↓  Вниз", 0);
+        down.setOnClickListener(v -> action("scrolldown"));
+        ui.addWeighted(scrollRow, down, 1f);
+        contentBox.addView(scrollRow);
+
+        LinearLayout sensCard = ui.card();
+        LinearLayout sensHead = ui.row();
+        sensHead.addView(ui.bold("Чувствительность", 15, ui.text()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView sensValue = ui.badge(String.format(Locale.US, "%.1f×", saved), ui.accent(), ui.accentSoft());
+        sensHead.addView(sensValue);
+        sensCard.addView(sensHead);
+        SeekBar seek = new SeekBar(this);
+        seek.setMax(350);
+        seek.setProgress(Math.max(0, Math.min(350, Math.round(saved * 100) - 50)));
+        seek.setProgressTintList(ColorStateList.valueOf(ui.accent()));
+        seek.setThumbTintList(ColorStateList.valueOf(ui.accent()));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
+        seek.setPadding(0, ui.dp(10), 0, 0);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                float sens = (value + 50) / 100f;
+                pad.setSensitivity(sens);
+                sensValue.setText(String.format(Locale.US, "%.1f×", sens));
+                prefs.edit().putFloat("sensitivity", sens).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) { }
+        });
+        sensCard.addView(seek);
+        contentBox.addView(sensCard);
+
+        LinearLayout hintCard = ui.card();
+        hintCard.setBackground(ui.rounded(ui.surface(), 22, ui.border(), 1));
+        hintCard.addView(ui.text("Жесты: тап — клик · двойной тап — двойной клик · два пальца — прокрутка · тап двумя пальцами — ПКМ · долгое нажатие — перетаскивание.", 12, ui.muted()));
+        contentBox.addView(hintCard);
+    }
+
+    private void buildMouseTabLegacy() {
         TouchpadView pad = new TouchpadView(this, ui.border(), ui.muted(), ui.accent());
         float saved = prefs.getFloat("sensitivity", 1.8f);
         pad.setSensitivity(saved);
@@ -4625,7 +5768,73 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Keyboard: one clean input deck, a large tactile keyboard and grouped navigation keys. */
     private void buildKeyboardTab() {
+        LinearLayout inputCard = ui.card();
+        LinearLayout inputHead = ui.row();
+        inputHead.addView(ui.iconBox(R.drawable.ic_keyboard, ui.accent(), ui.accentSoft(), 44, 22, 15));
+        LinearLayout inputTitles = ui.column();
+        inputTitles.setPadding(ui.dp(12), 0, 0, 0);
+        inputTitles.addView(ui.bold("Текст на компьютер", 16, ui.text()));
+        inputTitles.addView(ui.text("Русский и английский · вставка в активное окно", 11.5f, ui.muted()));
+        inputHead.addView(inputTitles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        inputCard.addView(inputHead);
+        final EditText input = ui.edit("Напишите сообщение или команду…", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setSingleLine(false);
+        input.setMinLines(3);
+        input.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inputLp.setMargins(0, ui.dp(14), 0, ui.dp(8));
+        inputCard.addView(input, inputLp);
+        TextView sendBtn = ui.primary("Отправить на ПК", R.drawable.ic_send);
+        sendBtn.setOnClickListener(v -> {
+            String value = input.getText().toString();
+            if (!value.isEmpty()) { type(value); input.setText(""); }
+        });
+        inputCard.addView(sendBtn);
+        contentBox.addView(inputCard);
+
+        contentBox.addView(ui.section("Экранная клавиатура"));
+        LinearLayout kbCard = ui.card();
+        kbCard.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(12));
+        kbCard.addView(ui.caption("Нажимайте клавиши — они уходят на ПК. Переключение RU / EN встроено."));
+        KeyboardView keyboard = new KeyboardView(this, ui.blend(ui.surface2(), ui.accent(), 0.06f), ui.surface(), ui.text(), ui.accent(), ui.onAccent());
+        keyboard.setListener(new KeyboardView.Listener() {
+            @Override public void onChar(String value) { queueChar(value); }
+            @Override public void onKey(String keyName) { flushTyped(); key(keyName); }
+            @Override public void onCombo(String combo) { flushTyped(); key(combo); }
+        });
+        LinearLayout.LayoutParams kbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        kbLp.setMargins(0, ui.dp(10), 0, 0);
+        kbCard.addView(keyboard, kbLp);
+        contentBox.addView(kbCard);
+
+        contentBox.addView(ui.section("Навигация по окну"));
+        LinearLayout navCard = ui.card();
+        LinearLayout arrows = ui.row();
+        String[] arrowLabels = {"←", "↑", "↓", "→"};
+        String[] arrowKeys = {"left", "up", "down", "right"};
+        for (int i = 0; i < arrowLabels.length; i++) {
+            final String keyName = arrowKeys[i];
+            TextView b = ui.secondary(arrowLabels[i], 0);
+            b.setOnClickListener(v -> { flushTyped(); key(keyName); });
+            ui.addWeighted(arrows, b, 1f);
+        }
+        navCard.addView(arrows);
+        LinearLayout nav = ui.row();
+        String[] navLabels = {"Home", "End", "PgUp", "PgDn"};
+        String[] navKeys = {"home", "end", "pageup", "pagedown"};
+        for (int i = 0; i < navLabels.length; i++) {
+            final String keyName = navKeys[i];
+            TextView b = ui.secondary(navLabels[i], 0);
+            b.setOnClickListener(v -> { flushTyped(); key(keyName); });
+            ui.addWeighted(nav, b, 1f);
+        }
+        navCard.addView(nav);
+        contentBox.addView(navCard);
+    }
+
+    private void buildKeyboardTabLegacy() {
         LinearLayout inputCard = ui.card();
         inputCard.addView(ui.bold("Ввод текста", 15, ui.text()));
         final EditText input = ui.edit("Любой текст, включая русский", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -4678,7 +5887,92 @@ public class MainActivity extends Activity {
 
     // -- Media tab ------------------------------------------------------
 
+    /** Media: now-playing hero, transport deck and exact Windows volume. */
     private void buildMediaTab() {
+        GlowCard nowCard = new GlowCard(this, 34f, ui.whiteGlow());
+        nowCard.setOrientation(LinearLayout.VERTICAL);
+        nowCard.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(16));
+        nowCard.setBackground(ui.aurora(32));
+        nowCard.setElevation(ui.dp(5));
+        LinearLayout nowHead = ui.row();
+        nowHead.addView(ui.badge("● СЕЙЧАС ИГРАЕТ", ui.accent(), ui.accentSoft()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        nowHead.addView(ui.iconBox(R.drawable.ic_play, ui.accent(), ui.accentSoft(), 48, 24, 17));
+        nowCard.addView(nowHead);
+        mediaTrackView = ui.display("Запрос данных…", 24, ui.text());
+        mediaTrackView.setPadding(0, ui.dp(18), 0, ui.dp(12));
+        mediaTrackView.setLineSpacing(ui.dp(3), 1f);
+        nowCard.addView(mediaTrackView);
+        LinearLayout nowBtns = ui.row();
+        TextView prevTrack = ui.secondary("◀", 0);
+        prevTrack.setOnClickListener(v -> { key("prevtrack"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(nowBtns, prevTrack, 1f);
+        TextView playTrack = ui.primary("Пуск / Пауза", 0);
+        playTrack.setOnClickListener(v -> { key("playpause"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(nowBtns, playTrack, 1.55f);
+        TextView nextTrack = ui.secondary("▶", 0);
+        nextTrack.setOnClickListener(v -> { key("nexttrack"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(nowBtns, nextTrack, 1f);
+        nowCard.addView(nowBtns);
+        contentBox.addView(nowCard);
+
+        contentBox.addView(ui.section("Транспорт"));
+        LinearLayout top = ui.row();
+        LinearLayout prevTile = ui.tile(R.drawable.ic_prev, "Предыдущий", Ui.STYLE_SURFACE);
+        prevTile.setOnClickListener(v -> { key("prevtrack"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(top, prevTile, 1f);
+        LinearLayout playTile = ui.tile(R.drawable.ic_play, "Пауза / Пуск", Ui.STYLE_PRIMARY);
+        playTile.setOnClickListener(v -> { key("playpause"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(top, playTile, 1.25f);
+        LinearLayout nextTile = ui.tile(R.drawable.ic_next, "Следующий", Ui.STYLE_SURFACE);
+        nextTile.setOnClickListener(v -> { key("nexttrack"); postUiDelayed(this::loadMediaInfo, 600); });
+        ui.addWeighted(top, nextTile, 1f);
+        contentBox.addView(top);
+        LinearLayout stopTile = ui.tile(R.drawable.ic_stop, "Остановить воспроизведение", Ui.STYLE_SURFACE);
+        stopTile.setOnClickListener(v -> key("stop"));
+        contentBox.addView(stopTile);
+
+        contentBox.addView(ui.section("Громкость Windows"));
+        LinearLayout volCard = ui.card();
+        LinearLayout volHead = ui.row();
+        mediaVolumeLabel = ui.bold("Громкость: запрос…", 15, ui.text());
+        volHead.addView(mediaVolumeLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout muteTile = ui.tile(R.drawable.ic_vol_off, "Mute", Ui.STYLE_SURFACE);
+        muteTile.setMinimumHeight(ui.dp(64));
+        muteTile.setOnClickListener(v -> key("volumemute"));
+        volCard.addView(volHead);
+        SeekBar volBar = new SeekBar(this);
+        volBar.setMax(100);
+        volBar.setProgressTintList(ColorStateList.valueOf(ui.accent()));
+        volBar.setThumbTintList(ColorStateList.valueOf(ui.accent()));
+        volBar.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
+        volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) { }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { sendVolume(obj("level", s.getProgress()), "Громкость"); }
+        });
+        volCard.addView(volBar);
+        LinearLayout volume = ui.row();
+        LinearLayout downTile = ui.tile(R.drawable.ic_vol_down, "−5", Ui.STYLE_SURFACE);
+        downTile.setOnClickListener(v -> { for (int i = 0; i < 5; i++) key("volumedown"); });
+        ui.addWeighted(volume, downTile, 1f);
+        LinearLayout muteOn = ui.tile(R.drawable.ic_vol_off, "Без звука", Ui.STYLE_SURFACE);
+        muteOn.setOnClickListener(v -> sendVolume(obj("mute", true), "Без звука"));
+        ui.addWeighted(volume, muteOn, 1f);
+        LinearLayout upTile = ui.tile(R.drawable.ic_vol_up, "+5", Ui.STYLE_PRIMARY);
+        upTile.setOnClickListener(v -> { for (int i = 0; i < 5; i++) key("volumeup"); });
+        ui.addWeighted(volume, upTile, 1f);
+        volCard.addView(volume);
+        LinearLayout vrow = ui.row();
+        TextView muteOff = ui.tealButton("Включить звук", R.drawable.ic_vol_up);
+        muteOff.setOnClickListener(v -> sendVolume(obj("mute", false), "Звук включён"));
+        ui.addWeighted(vrow, muteOff, 1f);
+        volCard.addView(vrow);
+        contentBox.addView(volCard);
+        refreshVolumeUi();
+        loadMediaInfo();
+    }
+
+    private void buildMediaTabLegacy() {
         contentBox.addView(ui.section("Мультимедиа"));
         LinearLayout top = ui.row();
         LinearLayout playTile = ui.tile(R.drawable.ic_play, "Пауза / Пуск", Ui.STYLE_PRIMARY);
@@ -4845,7 +6139,37 @@ public class MainActivity extends Activity {
 
     // -- Monitors & windows tab ----------------------------------------
 
+    /** Monitors and windows: visual desktop map followed by actionable window cards. */
     private void buildMonitorsTab() {
+        GlowCard hero = new GlowCard(this, 34f, ui.whiteGlow());
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
+        hero.setBackground(ui.aurora(32));
+        hero.setElevation(ui.dp(5));
+        LinearLayout head = ui.row();
+        head.addView(ui.iconBox(R.drawable.ic_monitor, ui.accent(), ui.accentSoft(), 48, 24, 16));
+        LinearLayout titles = ui.column();
+        titles.setPadding(ui.dp(12), 0, 0, 0);
+        titles.addView(ui.bold("Рабочие столы и окна", 17, ui.text()));
+        titles.addView(ui.text("Перемещайте реальные окна между мониторами", 12, ui.muted()));
+        head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView refreshIcon = ui.iconButton(R.drawable.ic_refresh, 44, Ui.STYLE_SURFACE);
+        refreshIcon.setOnClickListener(v -> loadMonitors());
+        head.addView(refreshIcon);
+        hero.addView(head);
+        TextView hint = ui.text("Схема ниже строится по реальным данным Windows. Действия с окнами проверяются после выполнения.", 12.5f, ui.muted());
+        hint.setPadding(0, ui.dp(12), 0, 0);
+        hero.addView(hint);
+        contentBox.addView(hero);
+        monitorsBox = ui.column();
+        contentBox.addView(monitorsBox);
+        TextView refresh = ui.secondary("Обновить список", R.drawable.ic_refresh);
+        refresh.setOnClickListener(v -> loadMonitors());
+        contentBox.addView(refresh);
+        loadMonitors();
+    }
+
+    private void buildMonitorsTabLegacy() {
         contentBox.addView(ui.section("Мониторы"));
         TextView hint = ui.text("Реальные мониторы и окна с компьютера. Кнопки перемещают существующее окно через Windows API и проверяют результат.", 13, ui.muted());
         contentBox.addView(hint);
@@ -4967,11 +6291,25 @@ public class MainActivity extends Activity {
 
     // -- Network & diagnostics tab -------------------------------------
 
+    /** Network: connection identity and quality at a glance. */
     private void buildNetworkTab() {
-        contentBox.addView(ui.section("Состояние сети"));
-        LinearLayout card = ui.card();
-        netInfoView = ui.text("", 13.5f, ui.text());
-        netInfoView.setLineSpacing(ui.dp(4), 1f);
+        GlowCard card = new GlowCard(this, 34f, ui.whiteGlow());
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
+        card.setBackground(ui.aurora(32));
+        card.setElevation(ui.dp(5));
+        LinearLayout head = ui.row();
+        head.addView(ui.iconBox(R.drawable.ic_link, ui.accent(), ui.accentSoft(), 48, 24, 16));
+        LinearLayout titles = ui.column();
+        titles.setPadding(ui.dp(12), 0, 0, 0);
+        titles.addView(ui.bold("Канал управления", 17, ui.text()));
+        titles.addView(ui.text("Связь телефона с компьютером", 12, ui.muted()));
+        head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(ui.badge(serverTls ? "● TLS" : "● LAN", serverTls ? ui.success() : ui.warning(), serverTls ? ui.successSoft() : ui.amberSoft()));
+        card.addView(head);
+        netInfoView = ui.text("", 13, ui.text());
+        netInfoView.setLineSpacing(ui.dp(5), 1f);
+        netInfoView.setPadding(0, ui.dp(16), 0, 0);
         card.addView(netInfoView);
         contentBox.addView(card);
 
@@ -5020,7 +6358,85 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Выполнить", (d, w) -> action(actionName)).show();
     }
 
+    /** Power: clearly separated safe, sleep and dangerous actions. */
     private void buildPowerTab() {
+        GlowCard session = new GlowCard(this, 34f, ui.whiteGlow());
+        session.setOrientation(LinearLayout.VERTICAL);
+        session.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
+        session.setBackground(ui.aurora(32));
+        session.setElevation(ui.dp(5));
+        LinearLayout sHead = ui.row();
+        sHead.addView(ui.iconBox(R.drawable.ic_lock, ui.accent(), ui.accentSoft(), 46, 23, 16));
+        LinearLayout sTexts = ui.column();
+        sTexts.setPadding(ui.dp(12), 0, 0, 0);
+        sTexts.addView(ui.bold("Сеанс Windows", 16, ui.text()));
+        sTexts.addView(ui.text("Быстрая блокировка и удалённый вход", 12, ui.muted()));
+        sHead.addView(sTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        session.addView(sHead);
+        LinearLayout row0 = ui.row();
+        row0.setPadding(0, ui.dp(14), 0, 0);
+        LinearLayout lock = ui.tile(R.drawable.ic_lock, "Заблокировать", Ui.STYLE_SURFACE);
+        lock.setOnClickListener(v -> action("lock"));
+        ui.addWeighted(row0, lock, 1f);
+        LinearLayout unlock = ui.tile(R.drawable.ic_unlock, "Разблокировать", Ui.STYLE_PRIMARY);
+        unlock.setOnClickListener(v -> action("unlock"));
+        ui.addWeighted(row0, unlock, 1f);
+        session.addView(row0);
+        contentBox.addView(session);
+
+        contentBox.addView(ui.section("Энергосбережение"));
+        LinearLayout row1 = ui.row();
+        LinearLayout sleep = ui.tile(R.drawable.ic_moon, "Спящий режим", Ui.STYLE_SURFACE);
+        sleep.setOnClickListener(v -> confirmPower("sleep", "Спящий режим", "Перевести компьютер в спящий режим?"));
+        ui.addWeighted(row1, sleep, 1f);
+        LinearLayout hibernate = ui.tile(R.drawable.ic_stop, "Гибернация", Ui.STYLE_SURFACE);
+        hibernate.setOnClickListener(v -> confirmPower("hibernate", "Гибернация", "Перевести компьютер в режим гибернации?"));
+        ui.addWeighted(row1, hibernate, 1f);
+        contentBox.addView(row1);
+
+        contentBox.addView(ui.section("Опасные действия"));
+        LinearLayout dangerCard = ui.card();
+        dangerCard.setBackground(ui.rounded(ui.surface(), 26, ui.blend(ui.border(), ui.danger(), 0.28f), 1));
+        dangerCard.addView(ui.text("Перед перезагрузкой или выключением появится подтверждение. Действие запускается с задержкой 15 секунд — его можно отменить.", 12.5f, ui.muted()));
+        LinearLayout row2 = ui.row();
+        LinearLayout restart = ui.tile(R.drawable.ic_refresh, "Перезагрузка", Ui.STYLE_AMBER);
+        restart.setOnClickListener(v -> confirmPower("restart", "Перезагрузка", "Перезагрузить компьютер через 15 секунд?"));
+        ui.addWeighted(row2, restart, 1f);
+        LinearLayout shutdown = ui.tile(R.drawable.ic_power, "Выключить", Ui.STYLE_DANGER);
+        shutdown.setOnClickListener(v -> confirmPower("shutdown", "Выключение", "Выключить компьютер через 15 секунд?"));
+        ui.addWeighted(row2, shutdown, 1f);
+        dangerCard.addView(row2);
+        TextView cancel = ui.secondary("Отменить выключение / перезагрузку", R.drawable.ic_check);
+        cancel.setOnClickListener(v -> action("cancel_shutdown"));
+        dangerCard.addView(cancel);
+        contentBox.addView(dangerCard);
+
+        contentBox.addView(ui.section("Сон и скринсейвер"));
+        LinearLayout sleepCard = ui.card();
+        powerSleepView = ui.text("Состояние сна и скринсейвера появится после опроса ПК.", 13, ui.muted());
+        powerSleepView.setLineSpacing(ui.dp(2), 1f);
+        sleepCard.addView(powerSleepView);
+        LinearLayout sr1 = ui.row();
+        TextView ssOff = ui.secondary("Скринсейвер выкл", R.drawable.ic_sun);
+        ssOff.setOnClickListener(v -> action("screensaver_off"));
+        ui.addWeighted(sr1, ssOff, 1f);
+        TextView ssOn = ui.secondary("Скринсейвер вкл", R.drawable.ic_moon);
+        ssOn.setOnClickListener(v -> action("screensaver_on"));
+        ui.addWeighted(sr1, ssOn, 1f);
+        sleepCard.addView(sr1);
+        LinearLayout sr2 = ui.row();
+        TextView awake = ui.tealButton("Не засыпать", R.drawable.ic_bolt);
+        awake.setOnClickListener(v -> action("keep_awake_on"));
+        ui.addWeighted(sr2, awake, 1f);
+        TextView allowSleep = ui.secondary("Разрешить сон", R.drawable.ic_moon);
+        allowSleep.setOnClickListener(v -> action("keep_awake_off"));
+        ui.addWeighted(sr2, allowSleep, 1f);
+        sleepCard.addView(sr2);
+        contentBox.addView(sleepCard);
+        updatePowerSleep();
+    }
+
+    private void buildPowerTabLegacy() {
         contentBox.addView(ui.section("Блокировка и вход в Windows"));
         LinearLayout row0 = ui.row();
         LinearLayout lock = ui.tile(R.drawable.ic_lock, "Заблокировать", Ui.STYLE_SOFT);
@@ -5086,7 +6502,54 @@ public class MainActivity extends Activity {
 
     // -- Files tab ------------------------------------------------------
 
+    /** Files: a clear upload drop zone and a scannable list of files already on the PC. */
     private void buildFilesTab() {
+        GlowCard uploadCard = new GlowCard(this, 34f, ui.whiteGlow());
+        uploadCard.setOrientation(LinearLayout.VERTICAL);
+        uploadCard.setGravity(Gravity.CENTER_HORIZONTAL);
+        uploadCard.setPadding(ui.dp(18), ui.dp(20), ui.dp(18), ui.dp(18));
+        uploadCard.setBackground(ui.aurora(32));
+        uploadCard.setElevation(ui.dp(5));
+        uploadCard.addView(ui.iconBox(R.drawable.ic_upload, ui.accent(), ui.accentSoft(), 64, 32, 22));
+        TextView upTitle = ui.bold("Отправить файл на ПК", 18, ui.text());
+        upTitle.setGravity(Gravity.CENTER);
+        upTitle.setPadding(0, ui.dp(12), 0, 0);
+        uploadCard.addView(upTitle);
+        progressText = ui.text("Файл попадёт в Downloads\\PCRemote", 12.5f, ui.muted());
+        progressText.setGravity(Gravity.CENTER);
+        progressText.setPadding(0, ui.dp(4), 0, ui.dp(10));
+        uploadCard.addView(progressText);
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setProgressTintList(ColorStateList.valueOf(ui.accent()));
+        progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(ui.surface2()));
+        progressBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8));
+        pbLp.setMargins(0, ui.dp(4), 0, ui.dp(10));
+        uploadCard.addView(progressBar, pbLp);
+        TextView uploadBtn = ui.primary("Выбрать файл", R.drawable.ic_upload);
+        uploadBtn.setOnClickListener(v -> chooseFile());
+        uploadCard.addView(uploadBtn);
+        contentBox.addView(uploadCard);
+
+        LinearLayout head = ui.row();
+        head.setPadding(ui.dp(4), ui.dp(20), ui.dp(4), ui.dp(4));
+        TextView title = ui.bold("ФАЙЛЫ НА ПК", 11.5f, ui.muted());
+        title.setLetterSpacing(0.16f);
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView refreshBtn = ui.bold("Обновить", 12.5f, ui.accent());
+        refreshBtn.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        refreshBtn.setOnClickListener(v -> refreshFiles());
+        head.addView(refreshBtn);
+        contentBox.addView(head);
+
+        filesBox = ui.column();
+        filesBox.setPadding(0, ui.dp(2), 0, 0);
+        contentBox.addView(filesBox);
+        refreshFiles();
+    }
+
+    private void buildFilesTabLegacy() {
         LinearLayout uploadCard = ui.card();
         uploadCard.addView(ui.bold("Передача файлов", 15, ui.text()));
         progressText = ui.text("Файлы на ПК хранятся в папке Downloads\\PCRemote.", 12.5f, ui.muted());
@@ -5389,7 +6852,108 @@ public class MainActivity extends Activity {
         return sw;
     }
 
+    /** Computer: Windows access first, then power policy, telemetry, clipboard and custom keys. */
     private void buildPcTab() {
+        GlowCard winCard = new GlowCard(this, 34f, ui.whiteGlow());
+        winCard.setOrientation(LinearLayout.VERTICAL);
+        winCard.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
+        winCard.setBackground(ui.aurora(32));
+        winCard.setElevation(ui.dp(6));
+        LinearLayout winHead = ui.row();
+        winHead.addView(ui.iconBox(R.drawable.ic_unlock, ui.accent(), ui.accentSoft(), 50, 25, 17));
+        LinearLayout winTitles = ui.column();
+        winTitles.setPadding(ui.dp(13), 0, 0, 0);
+        winTitles.addView(ui.bold("Вход в Windows", 17, ui.text()));
+        winTitles.addView(ui.text("Удалённая блокировка и разблокировка", 12, ui.muted()));
+        winHead.addView(winTitles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        winCard.addView(winHead);
+        pcStateBox = ui.text("Загрузка состояния…", 13, ui.muted());
+        pcStateBox.setPadding(0, ui.dp(13), 0, ui.dp(4));
+        pcStateBox.setLineSpacing(ui.dp(3), 1f);
+        winCard.addView(pcStateBox);
+        TextView unlockBtn = ui.primary("Разблокировать ПК", R.drawable.ic_unlock);
+        unlockBtn.setOnClickListener(v -> action("unlock"));
+        winCard.addView(unlockBtn);
+        LinearLayout winRow = ui.row();
+        TextView pwdBtn = ui.secondary("Пароль Windows…", R.drawable.ic_lock);
+        pwdBtn.setOnClickListener(v -> showPasswordDialog());
+        ui.addWeighted(winRow, pwdBtn, 1f);
+        TextView logBtn = ui.secondary("Журнал", R.drawable.ic_history);
+        logBtn.setOnClickListener(v -> showLogDialog());
+        ui.addWeighted(winRow, logBtn, 1f);
+        winCard.addView(winRow);
+        passwordStatusView = ui.text("Пароль Windows: проверка…", 12.5f, ui.muted());
+        passwordStatusView.setPadding(0, ui.dp(8), 0, 0);
+        winCard.addView(passwordStatusView);
+        agentStatusView = ui.text("Агент разблокировки: проверка…", 12.5f, ui.muted());
+        agentStatusView.setPadding(0, ui.dp(3), 0, 0);
+        winCard.addView(agentStatusView);
+        contentBox.addView(winCard);
+
+        contentBox.addView(ui.section("Поведение Windows"));
+        LinearLayout powerCard = ui.card();
+        autologonSwitch = addSwitchRow(powerCard, "Автовход при включении",
+                "ПК сам войдёт в рабочий стол после старта (нужен агент)", false, value -> requestAutologon(value));
+        powerCard.addView(ui.divider());
+        screensaverSwitch = addSwitchRow(powerCard, "Скринсейвер выключен",
+                "Отключает заставку и блокировку при простое", false, value -> action(value ? "screensaver_off" : "screensaver_on"));
+        powerCard.addView(ui.divider());
+        keepAwakeSwitch = addSwitchRow(powerCard, "Не давать ПК засыпать",
+                "Экран и система остаются активными", false, value -> action(value ? "keep_awake_on" : "keep_awake_off"));
+        contentBox.addView(powerCard);
+
+        contentBox.addView(ui.section("Состояние компьютера"));
+        LinearLayout statsCard = ui.card();
+        LinearLayout statsHead = ui.row();
+        statsHead.addView(ui.iconBox(R.drawable.ic_computer, ui.accent(), ui.accentSoft(), 44, 22, 15));
+        TextView statsTitle = ui.bold("Система сейчас", 15.5f, ui.text());
+        statsTitle.setPadding(ui.dp(12), 0, 0, 0);
+        statsHead.addView(statsTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView refresh = ui.iconButton(R.drawable.ic_refresh, 42, Ui.STYLE_SOFT);
+        refresh.setOnClickListener(v -> fetchStats());
+        statsHead.addView(refresh);
+        statsCard.addView(statsHead);
+        statsBox = ui.column();
+        statsBox.setPadding(0, ui.dp(12), 0, 0);
+        statsBox.addView(ui.text("Загрузка…", 13, ui.muted()));
+        statsCard.addView(statsBox);
+        contentBox.addView(statsCard);
+
+        contentBox.addView(ui.section("Буфер обмена"));
+        LinearLayout clipCard = ui.card();
+        clipCard.addView(ui.text("Текст передаётся только по нажатию — с вашего согласия.", 12.5f, ui.muted()));
+        LinearLayout clipRow = ui.row();
+        TextView getClip = ui.secondary("Получить с ПК", R.drawable.ic_copy);
+        getClip.setOnClickListener(v -> getPcClipboard());
+        ui.addWeighted(clipRow, getClip, 1f);
+        TextView sendClip = ui.soft("Отправить на ПК", R.drawable.ic_send);
+        sendClip.setOnClickListener(v -> sendAndroidClipboard());
+        ui.addWeighted(clipRow, sendClip, 1f);
+        clipCard.addView(clipRow);
+        contentBox.addView(clipCard);
+
+        contentBox.addView(ui.section("Мои кнопки"));
+        customBox = ui.column();
+        contentBox.addView(customBox);
+        renderCustomButtons();
+        TextView addBtn = ui.soft("Добавить свою кнопку", R.drawable.ic_add);
+        addBtn.setOnClickListener(v -> addCustomButtonDialog());
+        contentBox.addView(addBtn);
+        TextView customHint = ui.caption("Нажатие отправляет сочетание на ПК. Долгое нажатие удаляет кнопку.");
+        customHint.setPadding(ui.dp(4), ui.dp(4), 0, 0);
+        contentBox.addView(customHint);
+
+        contentBox.addView(ui.section("Диагностика"));
+        TextView diagBtn = ui.secondary("Диагностика соединения", R.drawable.ic_shield);
+        diagBtn.setOnClickListener(v -> showDiagnostics());
+        contentBox.addView(diagBtn);
+
+        updatePcState();
+        fetchStats();
+        refreshPowerState();
+    }
+
+    private void buildPcTabLegacy() {
         LinearLayout winCard = ui.card();
         LinearLayout winHead = ui.row();
         LinearLayout winIconBox = new LinearLayout(this);

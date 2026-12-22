@@ -47,15 +47,26 @@ public class Ui {
     /** Light tactile tick on every press; can be switched off in Settings. */
     public static boolean haptics = true;
     private static int paletteIndex = 0;
+    private static int[] customPalette = null;
     private static final int[][] DARK_PALETTES = {
-            {98, 214, 232, 155, 138, 251, 110, 168, 254},   // Aurora
-            {92, 169, 255, 99, 222, 232, 125, 145, 255},     // Ocean
-            {255, 174, 112, 242, 119, 170, 255, 139, 111},   // Sunset
-            {95, 220, 166, 93, 190, 207, 127, 211, 153},     // Forest
-            {196, 208, 224, 132, 164, 205, 162, 180, 204},   // Graphite
-            {224, 133, 255, 104, 190, 255, 165, 148, 255}    // Nebula
+            {79, 221, 255, 168, 112, 255, 255, 98, 198},     // Aurora
+            {64, 170, 255, 90, 240, 225, 139, 130, 255},     // Ocean
+            {255, 154, 92, 255, 86, 160, 186, 115, 255},     // Sunset
+            {72, 238, 178, 88, 190, 255, 159, 232, 123},     // Forest
+            {208, 220, 240, 134, 163, 214, 169, 185, 210},   // Graphite
+            {226, 112, 255, 94, 188, 255, 255, 105, 190},    // Nebula
+            {255, 112, 67, 255, 191, 92, 237, 85, 137},      // Ember
+            {203, 235, 255, 117, 172, 255, 142, 125, 255}    // Ice
     };
     public static void setPalette(int index) { paletteIndex = Math.max(0, Math.min(DARK_PALETTES.length - 1, index)); }
+    public static void setCustomPalette(int primary, int secondary, int tertiary) { customPalette = new int[]{primary, secondary, tertiary}; }
+    public static void clearCustomPalette() { customPalette = null; }
+    public static boolean hasCustomPalette() { return customPalette != null; }
+    public static int[] palette(int index) {
+        int[] p = DARK_PALETTES[Math.max(0, Math.min(DARK_PALETTES.length - 1, index))];
+        return new int[]{p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]};
+    }
+    private int[] activePalette() { return customPalette != null ? customPalette : DARK_PALETTES[paletteIndex]; }
     public static int paletteCount() { return DARK_PALETTES.length; }
 
     public final Activity a;
@@ -74,34 +85,44 @@ public class Ui {
     // Palette — OBSIDIAN (dark) / AURORA LIGHT
     // ------------------------------------------------------------------
 
-    public int bg() { return dark ? Color.rgb(8, 11, 18) : Color.rgb(243, 246, 251); }
-    public int bgTop() { return dark ? Color.rgb(12, 17, 27) : Color.rgb(252, 253, 255); }
-    public int surface() { return dark ? Color.rgb(16, 22, 33) : Color.rgb(255, 255, 255); }
-    public int surface2() { return dark ? Color.rgb(23, 32, 47) : Color.rgb(233, 239, 249); }
-    public int surfaceHi() { return dark ? Color.rgb(31, 42, 60) : Color.rgb(246, 249, 255); }
-    public int border() { return dark ? Color.rgb(39, 51, 69) : Color.rgb(214, 222, 238); }
+    public int bg() { return dark ? Color.rgb(5, 7, 13) : Color.rgb(240, 244, 251); }
+    public int bgTop() { return dark ? Color.rgb(9, 13, 23) : Color.rgb(252, 253, 255); }
+    public int surface() { return dark ? Color.rgb(13, 18, 30) : Color.rgb(255, 255, 255); }
+    public int surface2() { return dark ? Color.rgb(20, 27, 43) : Color.rgb(230, 237, 248); }
+    public int surfaceHi() { return dark ? Color.rgb(29, 39, 60) : Color.rgb(244, 248, 255); }
+    public int border() { return dark ? Color.rgb(35, 46, 68) : Color.rgb(210, 220, 238); }
     public int borderSoft() { return dark ? Color.argb(120, 80, 104, 160) : Color.argb(150, 176, 194, 228); }
     public int text() { return dark ? Color.rgb(242, 246, 251) : Color.rgb(16, 23, 38); }
     public int muted() { return dark ? Color.rgb(143, 158, 179) : Color.rgb(92, 106, 136); }
     public int faint() { return dark ? Color.rgb(91, 106, 128) : Color.rgb(140, 152, 178); }
 
     /** Primary accent — electric mint-cyan ("arc reactor"). */
-    public int accent() { int[] p = DARK_PALETTES[paletteIndex]; return dark ? Color.rgb(p[0], p[1], p[2]) : Color.rgb(9, 134, 128); }
+    public int accent() { int[] p = activePalette(); return dark ? Color.rgb(p[0], p[1], p[2]) : Color.rgb(9, 134, 128); }
     /** Secondary accent — violet. */
-    public int accent2() { int[] p = DARK_PALETTES[paletteIndex]; return dark ? Color.rgb(p[3], p[4], p[5]) : Color.rgb(112, 70, 232); }
+    public int accent2() { int[] p = activePalette(); return dark ? Color.rgb(p[3], p[4], p[5]) : Color.rgb(112, 70, 232); }
     /** Tertiary accent — blue. */
-    public int teal() { int[] p = DARK_PALETTES[paletteIndex]; return dark ? Color.rgb(p[6], p[7], p[8]) : Color.rgb(37, 99, 235); }
+    public int teal() { int[] p = activePalette(); return dark ? Color.rgb(p[6], p[7], p[8]) : Color.rgb(37, 99, 235); }
     public int onAccent() { return dark ? Color.rgb(3, 18, 22) : Color.WHITE; }
     public int success() { return dark ? Color.rgb(74, 222, 160) : Color.rgb(15, 150, 90); }
     public int danger() { return dark ? Color.rgb(255, 112, 122) : Color.rgb(214, 52, 66); }
     public int warning() { return dark ? Color.rgb(250, 190, 90) : Color.rgb(196, 112, 10); }
-    public int accentSoft() { return dark ? Color.rgb(18, 39, 49) : Color.rgb(220, 246, 243); }
-    public int violetSoft() { return dark ? Color.rgb(33, 29, 58) : Color.rgb(238, 232, 255); }
-    public int tealSoft() { return dark ? Color.rgb(20, 33, 54) : Color.rgb(224, 236, 255); }
+    public int accentSoft() { return dark ? blend(bg(), accent(), 0.14f) : Color.rgb(220, 246, 243); }
+    public int violetSoft() { return dark ? blend(bg(), accent2(), 0.15f) : Color.rgb(238, 232, 255); }
+    public int tealSoft() { return dark ? blend(bg(), teal(), 0.14f) : Color.rgb(224, 236, 255); }
     public int successSoft() { return dark ? Color.rgb(10, 42, 34) : Color.rgb(219, 246, 234); }
     public int dangerSoft() { return dark ? Color.rgb(54, 20, 28) : Color.rgb(253, 228, 232); }
     public int amberSoft() { return dark ? Color.rgb(52, 38, 14) : Color.rgb(254, 243, 220); }
     public int rippleColor() { return dark ? Color.argb(48, 255, 255, 255) : Color.argb(30, 0, 0, 0); }
+
+    public static int blend(int a, int b, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        return Color.rgb(
+                Math.round(Color.red(a) * (1f - t) + Color.red(b) * t),
+                Math.round(Color.green(a) * (1f - t) + Color.green(b) * t),
+                Math.round(Color.blue(a) * (1f - t) + Color.blue(b) * t));
+    }
+
+    public int alpha(int color, int value) { return Color.argb(Math.max(0, Math.min(255, value)), Color.red(color), Color.green(color), Color.blue(color)); }
 
     // ------------------------------------------------------------------
     // Shapes
@@ -127,22 +148,22 @@ public class Ui {
 
     /** Frosted panel: subtle vertical gradient, hairline border, large radius. */
     public GradientDrawable glass(int radiusDp) {
-        int top = dark ? Color.argb(248, 20, 28, 42) : Color.argb(250, 255, 255, 255);
-        int bottom = dark ? Color.argb(244, 13, 19, 30) : Color.argb(244, 247, 250, 255);
-        GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, bottom});
+        int top = dark ? blend(surfaceHi(), accent(), 0.08f) : Color.argb(252, 255, 255, 255);
+        int bottom = dark ? surface() : Color.argb(244, 245, 249, 255);
+        GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{top, bottom});
         shape.setCornerRadius(dp(radiusDp));
-        shape.setStroke(dp(1), border());
+        shape.setStroke(dp(1), dark ? blend(border(), accent(), 0.12f) : border());
         return shape;
     }
 
     /** Hero surface with a faint aurora tint (cyan at top-left, violet at bottom-right). */
     public GradientDrawable aurora(int radiusDp) {
-        int top = dark ? Color.rgb(21, 33, 48) : Color.rgb(226, 246, 244);
-        int mid = dark ? Color.rgb(15, 22, 35) : Color.rgb(244, 247, 255);
-        int bottom = dark ? Color.rgb(27, 25, 45) : Color.rgb(238, 236, 255);
+        int top = dark ? blend(Color.rgb(14, 20, 34), accent(), 0.17f) : Color.rgb(226, 246, 244);
+        int mid = dark ? Color.rgb(9, 13, 23) : Color.rgb(244, 247, 255);
+        int bottom = dark ? blend(Color.rgb(17, 13, 31), accent2(), 0.19f) : Color.rgb(238, 236, 255);
         GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{top, mid, bottom});
         shape.setCornerRadius(dp(radiusDp));
-        shape.setStroke(dp(1), dark ? Color.rgb(46, 78, 92) : Color.rgb(190, 216, 232));
+        shape.setStroke(dp(1), dark ? blend(border(), accent(), 0.36f) : Color.rgb(190, 216, 232));
         return shape;
     }
 
@@ -164,8 +185,8 @@ public class Ui {
 
     /** Deep teal-to-violet gradient for brand headers and primary surfaces (white text stays readable). */
     public GradientDrawable heroGradient(int radiusDp) {
-        int start = dark ? Color.rgb(22, 38, 52) : Color.rgb(9, 134, 128);
-        int end = dark ? Color.rgb(37, 31, 62) : Color.rgb(112, 70, 232);
+        int start = dark ? blend(Color.rgb(13, 20, 35), accent(), 0.42f) : Color.rgb(9, 134, 128);
+        int end = dark ? blend(Color.rgb(20, 13, 34), accent2(), 0.48f) : Color.rgb(112, 70, 232);
         return gradient(start, end, radiusDp);
     }
 
@@ -182,7 +203,7 @@ public class Ui {
     public AuroraDrawable auroraBg() {
         if (dark) {
             return new AuroraDrawable(bgTop(), bg(), new int[]{
-                    Color.argb(24, 98, 214, 232), Color.argb(28, 155, 138, 251), Color.argb(16, 110, 168, 254)}, d);
+                    alpha(accent(), 26), alpha(accent2(), 30), alpha(teal(), 18)}, d);
         }
         return new AuroraDrawable(bgTop(), bg(), new int[]{
                 Color.argb(36, 9, 134, 128), Color.argb(32, 112, 70, 232), Color.argb(26, 37, 99, 235)}, d);
@@ -251,9 +272,9 @@ public class Ui {
 
     public TextView section(String value) {
         TextView view = bold(value, 11f, muted());
-        view.setLetterSpacing(0.16f);
+        view.setLetterSpacing(0.19f);
         view.setAllCaps(true);
-        view.setPadding(dp(4), dp(18), 0, dp(6));
+        view.setPadding(dp(6), dp(22), 0, dp(8));
         return view;
     }
 
@@ -290,33 +311,33 @@ public class Ui {
     public LinearLayout card() {
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(14), dp(16), dp(14));
-        box.setBackground(glass(22));
+        box.setPadding(dp(18), dp(16), dp(18), dp(16));
+        box.setBackground(glass(26));
         box.setElevation(dp(2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(5), 0, dp(5));
+        lp.setMargins(0, dp(6), 0, dp(6));
         box.setLayoutParams(lp);
         return box;
     }
 
     /** Hero panel with aurora tint and an animated glowing rim. */
     public LinearLayout heroCard() {
-        GlowCard box = new GlowCard(a, 30f, dark
-                ? new int[]{Color.argb(0, 45, 226, 208), Color.argb(170, 45, 226, 208), Color.argb(190, 139, 108, 255), Color.argb(0, 45, 226, 208)}
+        GlowCard box = new GlowCard(a, 34f, dark
+                ? new int[]{Color.argb(0, Color.red(accent()), Color.green(accent()), Color.blue(accent())), Color.argb(170, Color.red(accent()), Color.green(accent()), Color.blue(accent())), Color.argb(190, Color.red(accent2()), Color.green(accent2()), Color.blue(accent2())), Color.argb(0, Color.red(accent()), Color.green(accent()), Color.blue(accent()))}
                 : new int[]{Color.argb(0, 9, 134, 128), Color.argb(150, 9, 134, 128), Color.argb(170, 112, 70, 232), Color.argb(0, 9, 134, 128)});
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(16), dp(18), dp(16));
-        box.setBackground(aurora(24));
+        box.setPadding(dp(20), dp(18), dp(20), dp(18));
+        box.setBackground(aurora(30));
         box.setElevation(dp(4));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(8), 0, dp(6));
+        lp.setMargins(0, dp(8), 0, dp(8));
         box.setLayoutParams(lp);
         return box;
     }
 
     /** Sweep-border colours for dark gradient surfaces (white sheen). */
     public int[] whiteGlow() {
-        return new int[]{Color.argb(0, 255, 255, 255), Color.argb(150, 255, 255, 255), Color.argb(40, 255, 255, 255), Color.argb(0, 255, 255, 255)};
+        return new int[]{alpha(accent(), 0), alpha(accent(), 170), alpha(accent2(), 195), alpha(accent(), 0)};
     }
 
     /** Circular animated gauge (CPU / RAM / disk). */
@@ -458,11 +479,12 @@ public class Ui {
         view.setText(label);
         view.setTextSize(13);
         view.setGravity(Gravity.CENTER);
-        view.setSingleLine(true);
-        view.setPadding(dp(14), dp(11), dp(14), dp(11));
+        view.setSingleLine(false);
+        view.setMaxLines(2);
+        view.setPadding(dp(14), dp(12), dp(14), dp(12));
         view.setClickable(true);
         view.setFocusable(true);
-        view.setBackground(ripple(surface2(), 24, border()));
+        view.setBackground(ripple(surface2(), 18, border()));
         view.setTextColor(text());
         if (iconRes != 0) {
             view.setCompoundDrawablesWithIntrinsicBounds(iconRes, 0, 0, 0);
@@ -483,40 +505,40 @@ public class Ui {
         view.setTextSize(15);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(false);
-        view.setPadding(dp(14), dp(12), dp(14), dp(12));
-        view.setMinHeight(dp(48));
+        view.setPadding(dp(16), dp(13), dp(16), dp(13));
+        view.setMinHeight(dp(52));
         view.setClickable(true);
         view.setFocusable(true);
         int fg;
         switch (style) {
             case STYLE_PRIMARY:
-                view.setBackground(gradientRipple(accent(), accent2(), 15));
+                view.setBackground(gradientRipple(accent(), accent2(), 18));
                 fg = onAccent();
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-                view.setElevation(dp(3));
+                view.setElevation(dp(5));
                 break;
             case STYLE_DANGER:
-                view.setBackground(ripple(dangerSoft(), 15, danger()));
+                view.setBackground(ripple(dangerSoft(), 18, danger()));
                 fg = danger();
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                 break;
             case STYLE_SUCCESS:
-                view.setBackground(ripple(successSoft(), 15, success()));
+                view.setBackground(ripple(successSoft(), 18, success()));
                 fg = success();
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                 break;
             case STYLE_TEAL:
-                view.setBackground(ripple(tealSoft(), 15, teal()));
+                view.setBackground(ripple(tealSoft(), 18, teal()));
                 fg = teal();
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                 break;
             case STYLE_AMBER:
-                view.setBackground(ripple(amberSoft(), 15, warning()));
+                view.setBackground(ripple(amberSoft(), 18, warning()));
                 fg = warning();
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                 break;
             case STYLE_SOFT:
-                view.setBackground(ripple(accentSoft(), 15, 0));
+                view.setBackground(ripple(accentSoft(), 18, blend(accentSoft(), accent(), 0.35f)));
                 fg = accent();
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
                 break;
@@ -526,7 +548,7 @@ public class Ui {
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 break;
             default:
-                view.setBackground(ripple(surface2(), 15, border()));
+                view.setBackground(ripple(surface2(), 18, border()));
                 fg = text();
                 view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 break;
@@ -556,47 +578,47 @@ public class Ui {
         LinearLayout tile = new LinearLayout(a);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
-        tile.setPadding(dp(8), dp(16), dp(8), dp(14));
+        tile.setPadding(dp(10), dp(17), dp(10), dp(15));
         tile.setClickable(true);
         tile.setFocusable(true);
-        tile.setMinimumHeight(dp(96));
+        tile.setMinimumHeight(dp(102));
         int bg;
         int fg;
         switch (style) {
             case STYLE_PRIMARY:
-                tile.setBackground(gradientRipple(accent(), accent2(), 24));
+                tile.setBackground(gradientRipple(accent(), accent2(), 26));
                 tile.setElevation(dp(3));
                 fg = onAccent();
                 break;
             case STYLE_DANGER:
-                tile.setBackground(ripple(dangerSoft(), 24, 0));
+                tile.setBackground(ripple(dangerSoft(), 26, danger()));
                 fg = danger();
                 break;
             case STYLE_SUCCESS:
-                tile.setBackground(ripple(successSoft(), 24, 0));
+                tile.setBackground(ripple(successSoft(), 26, success()));
                 fg = success();
                 break;
             case STYLE_TEAL:
-                tile.setBackground(ripple(tealSoft(), 24, 0));
+                tile.setBackground(ripple(tealSoft(), 26, teal()));
                 fg = teal();
                 break;
             case STYLE_AMBER:
-                tile.setBackground(ripple(amberSoft(), 24, 0));
+                tile.setBackground(ripple(amberSoft(), 26, warning()));
                 fg = warning();
                 break;
             case STYLE_SOFT:
-                tile.setBackground(ripple(accentSoft(), 24, 0));
+                tile.setBackground(ripple(accentSoft(), 26, accent()));
                 fg = accent();
                 break;
             default:
-                tile.setBackground(glassRipple(24));
+                tile.setBackground(glassRipple(26));
                 fg = text();
                 break;
         }
         ImageView icon = new ImageView(a);
         icon.setImageResource(iconRes);
         icon.setImageTintList(ColorStateList.valueOf(fg));
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(32), dp(32));
         tile.addView(icon, iconLp);
         TextView caption = bold(label, 12.5f, fg);
         caption.setGravity(Gravity.CENTER);
@@ -611,15 +633,15 @@ public class Ui {
     public LinearLayout featureTile(int iconRes, String title, String subtitle, int tint, int tintBg) {
         LinearLayout tile = new LinearLayout(a);
         tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setPadding(dp(16), dp(15), dp(16), dp(15));
+        tile.setPadding(dp(16), dp(16), dp(16), dp(16));
         tile.setBackground(glassRipple(26));
         tile.setElevation(dp(1));
         tile.setClickable(true);
         tile.setFocusable(true);
-        tile.setMinimumHeight(dp(118));
-        tile.addView(iconBox(iconRes, tint, tintBg, 46, 22, 16));
+        tile.setMinimumHeight(dp(128));
+        tile.addView(iconBox(iconRes, tint, tintBg, 50, 24, 18));
         TextView t = bold(title, 15f, text());
-        t.setPadding(0, dp(12), 0, 0);
+        t.setPadding(0, dp(13), 0, 0);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         tile.addView(t);
@@ -640,7 +662,7 @@ public class Ui {
         view.setImageResource(iconRes);
         int fg = style == STYLE_PRIMARY ? onAccent() : text();
         view.setImageTintList(ColorStateList.valueOf(fg));
-        view.setPadding(dp(10), dp(10), dp(10), dp(10));
+        view.setPadding(dp(11), dp(11), dp(11), dp(11));
         view.setBackground(style == STYLE_PRIMARY ? gradientRipple(accent(), accent2(), 50) : ripple(surface2(), 50, border()));
         view.setClickable(true);
         view.setFocusable(true);
@@ -654,8 +676,8 @@ public class Ui {
     public TextView badge(String value, int fg, int bgColor) {
         TextView view = bold(value, 11, fg);
         view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(10), dp(4), dp(10), dp(4));
-        view.setBackground(rounded(bgColor, 20));
+        view.setPadding(dp(11), dp(5), dp(11), dp(5));
+        view.setBackground(rounded(bgColor, 20, blend(bgColor, fg, 0.28f), 1));
         view.setSingleLine(true);
         view.setLetterSpacing(0.04f);
         return view;

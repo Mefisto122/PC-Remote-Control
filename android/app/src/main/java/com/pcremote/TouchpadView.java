@@ -2,7 +2,11 @@ package com.pcremote;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.HapticFeedbackConstants;
@@ -33,6 +37,10 @@ public class TouchpadView extends View {
     private final Paint touchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint miniPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF oval = new RectF();
     private final int hintColor;
     private final int accentColor;
     private final int touchSlop;
@@ -69,12 +77,13 @@ public class TouchpadView extends View {
         this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         gridPaint.setColor(lineColor);
         gridPaint.setStyle(Paint.Style.FILL);
+        gridPaint.setAlpha(105);
         hintPaint.setColor(hintColor);
-        hintPaint.setTextSize(dp(15));
+        hintPaint.setTextSize(dp(17));
         hintPaint.setTextAlign(Paint.Align.CENTER);
         hintPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         subPaint.setColor(hintColor);
-        subPaint.setTextSize(dp(12.5f));
+        subPaint.setTextSize(dp(12f));
         subPaint.setTextAlign(Paint.Align.CENTER);
         touchPaint.setColor(accentColor);
         touchPaint.setStyle(Paint.Style.FILL);
@@ -84,6 +93,14 @@ public class TouchpadView extends View {
         badgeTextPaint.setTextSize(dp(11.5f));
         badgeTextPaint.setTextAlign(Paint.Align.CENTER);
         badgeTextPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        ringPaint.setStyle(Paint.Style.STROKE);
+        ringPaint.setStrokeWidth(Math.max(1f, dp(0.8f)));
+        ringPaint.setColor(lineColor);
+        glowPaint.setStyle(Paint.Style.FILL);
+        miniPaint.setColor(hintColor);
+        miniPaint.setTextSize(dp(10.5f));
+        miniPaint.setTextAlign(Paint.Align.CENTER);
+        miniPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         setFocusable(true);
         setNestedScrollingEnabled(false);
     }
@@ -95,32 +112,54 @@ public class TouchpadView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        // Subtle dot grid
-        float step = dp(26);
-        float radius = dp(1.1f);
+        float w = getWidth(), h = getHeight(), cx = w / 2f, cy = h / 2f;
+        // Dark glass depth and a restrained blueprint grid.
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setShader(new LinearGradient(0, 0, w, h, 0xCC101827, 0xE6080C15, Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(new RectF(0, 0, w, h), dp(28), dp(28), bg);
+        float step = dp(28);
+        float radius = dp(0.9f);
         for (float x = step; x < getWidth(); x += step) {
             for (float y = step; y < getHeight(); y += step) {
                 canvas.drawCircle(x, y, radius, gridPaint);
             }
         }
+        // Concentric targeting rings make the surface feel precise and tactile.
+        float[] radii = {dp(42), dp(72), dp(104)};
+        int[] alphas = {96, 68, 44};
+        for (int i = 0; i < radii.length; i++) {
+            ringPaint.setAlpha(alphas[i]);
+            canvas.drawCircle(cx, cy, radii[i], ringPaint);
+        }
+        ringPaint.setAlpha(85);
+        canvas.drawLine(cx - dp(116), cy, cx - dp(92), cy, ringPaint);
+        canvas.drawLine(cx + dp(92), cy, cx + dp(116), cy, ringPaint);
+        canvas.drawLine(cx, cy - dp(116), cx, cy - dp(92), ringPaint);
+        canvas.drawLine(cx, cy + dp(92), cx, cy + dp(116), ringPaint);
+        glowPaint.setShader(new RadialGradient(cx, cy, dp(46), new int[]{0x557FE8FF, 0x167FE8FF, 0x007FE8FF}, new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawCircle(cx, cy, dp(46), glowPaint);
+        glowPaint.setShader(null);
         // Hint in the center until the first touch
         if (!touching) {
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            canvas.drawText("Тачпад", cx, cy - dp(8), hintPaint);
-            canvas.drawText("Тап — клик · два пальца — прокрутка", cx, cy + dp(16), subPaint);
-            canvas.drawText("Долгое нажатие — перетаскивание", cx, cy + dp(34), subPaint);
+            canvas.drawText("ТАЧПАД", cx, cy - dp(4), hintPaint);
+            canvas.drawText("Проведите пальцем", cx, cy + dp(18), subPaint);
+            canvas.drawText("1 ПАЛЕЦ · КУРСОР", cx - dp(66), h - dp(24), miniPaint);
+            canvas.drawText("2 ПАЛЬЦА · SCROLL", cx + dp(68), h - dp(24), miniPaint);
         } else {
-            // Touch indicator
-            touchPaint.setAlpha(dragMode ? 200 : 90);
-            canvas.drawCircle(touchX, touchY, dragMode ? dp(14) : dp(22), touchPaint);
+            glowPaint.setShader(new RadialGradient(touchX, touchY, dp(42), new int[]{0x99FFFFFF, 0x667FE8FF, 0x007FE8FF}, new float[]{0f, 0.32f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawCircle(touchX, touchY, dp(42), glowPaint);
+            glowPaint.setShader(null);
+            touchPaint.setAlpha(235);
+            canvas.drawCircle(touchX, touchY, dragMode ? dp(8) : dp(6), touchPaint);
+            ringPaint.setAlpha(190);
+            canvas.drawCircle(touchX, touchY, dragMode ? dp(18) : dp(14), ringPaint);
             touchPaint.setAlpha(255);
         }
         if (dragMode) {
-            float w = dp(150), h = dp(26);
-            float left = getWidth() / 2f - w / 2f, top = dp(14);
-            canvas.drawRoundRect(left, top, left + w, top + h, h / 2f, h / 2f, badgePaint);
-            canvas.drawText("ПЕРЕТАСКИВАНИЕ", getWidth() / 2f, top + h / 2f + dp(4), badgeTextPaint);
+            float badgeW = dp(150), badgeH = dp(26);
+            float left = getWidth() / 2f - badgeW / 2f, top = dp(14);
+            canvas.drawRoundRect(left, top, left + badgeW, top + badgeH, badgeH / 2f, badgeH / 2f, badgePaint);
+            canvas.drawText("ПЕРЕТАСКИВАНИЕ", getWidth() / 2f, top + badgeH / 2f + dp(4), badgeTextPaint);
         }
     }
 
