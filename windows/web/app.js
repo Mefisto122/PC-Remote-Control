@@ -849,7 +849,7 @@
     $("i", badge).textContent = "";
     const badgeText = remote.online ? "Работает" : busy ? "Подключается" : remote.state === "error" ? "Ошибка" : "Выключен";
     badge.lastChild.textContent = " " + badgeText;
-    message.textContent = remote.message || "";
+    message.textContent = (remote.message || "") + (remote.online && remote.provider ? " · " + remote.provider : "");
     box.hidden = !remote.online;
     if (remote.online && remote.url) $("#remoteUrl").value = remote.url;
     start.hidden = remote.online || busy;

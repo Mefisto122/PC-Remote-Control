@@ -327,6 +327,14 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         installCrashHandler();
         prefs = getSharedPreferences("pc_remote", MODE_PRIVATE);
+        // 7.1: passive microphone caused Google's recognizer chime and occasional false wake-ups.
+        // One-time safe defaults: voice starts only after an explicit tap. The user can re-enable
+        // wake mode in the Voice screen at any time.
+        if (!prefs.getBoolean("voice_safe_defaults_7_1", false)) {
+            prefs.edit().putBoolean("wake_enabled", false)
+                    .putBoolean("voice_continuous", false)
+                    .putBoolean("voice_safe_defaults_7_1", true).apply();
+        }
         dark = prefs.getBoolean("dark_theme", true);
         Ui.haptics = prefs.getBoolean("haptics", true);
         ui = new Ui(this, dark);
@@ -339,7 +347,7 @@ public class MainActivity extends Activity {
 
         if (state == null) {
             showSplash();
-            postUiDelayed(this::startMainFlow, 1600);
+            postUiDelayed(this::startMainFlow, 1150);
         } else {
             startMainFlow();
         }
@@ -355,12 +363,12 @@ public class MainActivity extends Activity {
             LinearLayout box = ui.column();
             box.setGravity(Gravity.CENTER_HORIZONTAL);
             HoloOrbView orb = new HoloOrbView(this, ui.accent(), ui.accent2(), ui.teal());
-            box.addView(orb, new LinearLayout.LayoutParams(ui.dp(270), ui.dp(270)));
-            TextView title = ui.bold("PC REMOTE CONTROL", 19, ui.text());
+            box.addView(orb, new LinearLayout.LayoutParams(ui.dp(300), ui.dp(300)));
+            TextView title = ui.bold("JARVIS // ONLINE", 22, ui.text());
             title.setLetterSpacing(0.16f);
             title.setGravity(Gravity.CENTER);
             box.addView(title);
-            TextView sub = ui.bold("JARVIS ULTIMATE", 12, ui.accent());
+            TextView sub = ui.bold("COMMAND DECK 7.1", 12, ui.accent());
             sub.setLetterSpacing(0.34f);
             sub.setGravity(Gravity.CENTER);
             sub.setPadding(0, ui.dp(8), 0, 0);
@@ -2036,7 +2044,7 @@ public class MainActivity extends Activity {
             prepareSlide(direction);
             ui.animateIn(contentBox);
             // Wake word «Джарвис» also works on the home screen (not only on the Voice tab).
-            if (prefs.getBoolean("wake_enabled", true) && client != null && !ttsSpeaking) {
+            if (prefs.getBoolean("wake_enabled", false) && client != null && !ttsSpeaking) {
                 autoRestartVoice = true;
                 uiHandler.postDelayed(() -> {
                     if (homeMode && voiceScreenActive() && !voiceListening) startVoice();
@@ -2090,6 +2098,52 @@ public class MainActivity extends Activity {
     // -- Home dashboard -------------------------------------------------
 
     private void buildHome() {
+        // ---------- 0. JARVIS command deck: the visual centre of the redesigned home ----------
+        GlowCard commandDeck = new GlowCard(this, 30f, ui.whiteGlow());
+        commandDeck.setOrientation(LinearLayout.VERTICAL);
+        commandDeck.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
+        commandDeck.setBackground(ui.heroRipple(30));
+        commandDeck.setElevation(ui.dp(7));
+        LinearLayout deckRow = ui.row();
+        JarvisCoreView deckCore = new JarvisCoreView(this);
+        deckCore.setRunning(true);
+        deckCore.setContentDescription("Ядро Джарвиса");
+        homeCore = deckCore;
+        deckCore.setState(lastCoreState);
+        deckRow.addView(deckCore, new LinearLayout.LayoutParams(ui.dp(92), ui.dp(92)));
+        LinearLayout deckTexts = ui.column();
+        deckTexts.setPadding(ui.dp(16), 0, 0, 0);
+        TextView deckTitle = ui.bold("JARVIS COMMAND CORE", 22, Color.WHITE);
+        deckTitle.setLetterSpacing(0.04f);
+        deckTexts.addView(deckTitle);
+        TextView deckSub = ui.text("Голос, ИИ и управление ПК в одном ядре", 13, Color.argb(225, 235, 248, 255));
+        deckSub.setPadding(0, ui.dp(3), 0, ui.dp(9));
+        deckTexts.addView(deckSub);
+        LinearLayout deckBadges = ui.row();
+        deckBadges.addView(ui.badge("● ONLINE", ui.success(), Color.argb(45, 74, 222, 160)));
+        View deckGap = new View(this);
+        deckGap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(7), ui.dp(1)));
+        deckBadges.addView(deckGap);
+        deckBadges.addView(ui.badge("ГОЛОС", ui.accent(), Color.argb(38, 99, 245, 255)));
+        deckGap = new View(this);
+        deckGap.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(7), ui.dp(1)));
+        deckBadges.addView(deckGap);
+        deckBadges.addView(ui.badge("3D CORE", Color.WHITE, Color.argb(34, 255, 255, 255)));
+        deckTexts.addView(deckBadges);
+        deckRow.addView(deckTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        commandDeck.addView(deckRow);
+        TextView deckScenes = ui.soft("Быстрые сценарии JARVIS", R.drawable.ic_bolt);
+        deckScenes.setOnClickListener(v -> showJarvisScenarios());
+        LinearLayout.LayoutParams scenesLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scenesLp.setMargins(0, ui.dp(8), 0, 0);
+        commandDeck.addView(deckScenes, scenesLp);
+        LinearLayout.LayoutParams deckLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        deckLp.setMargins(0, 0, 0, ui.dp(12));
+        commandDeck.setLayoutParams(deckLp);
+        commandDeck.setOnClickListener(v -> openTab(7));
+        ui.pressable(commandDeck);
+        contentBox.addView(commandDeck);
+
         // ---------- 1. Connected computer hero ----------
         LinearLayout hero = ui.heroCard();
         LinearLayout top = ui.row();
@@ -2130,38 +2184,6 @@ public class MainActivity extends Activity {
         updateHero();
         parallaxView = hero;
         applyParallax();
-
-        // ---------- 2. JARVIS quick button ----------
-        GlowCard jarvisBtn = new GlowCard(this, 28f, ui.whiteGlow());
-        jarvisBtn.setOrientation(LinearLayout.HORIZONTAL);
-        jarvisBtn.setGravity(Gravity.CENTER_VERTICAL);
-        jarvisBtn.setPadding(ui.dp(14), ui.dp(10), ui.dp(18), ui.dp(10));
-        jarvisBtn.setBackground(ui.heroRipple(28));
-        jarvisBtn.setElevation(ui.dp(4));
-        LinearLayout.LayoutParams jbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        jbLp.setMargins(0, ui.dp(6), 0, ui.dp(6));
-        jarvisBtn.setLayoutParams(jbLp);
-        JarvisCoreView jCore = new JarvisCoreView(this);
-        jCore.setRunning(true);
-        jCore.setContentDescription("Джарвис");
-        homeCore = jCore;
-        homeCore.setState(lastCoreState);
-        jarvisBtn.addView(jCore, new LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)));
-        LinearLayout jTexts = ui.column();
-        jTexts.setPadding(ui.dp(14), 0, 0, 0);
-        jTexts.addView(ui.bold("ДЖАРВИС", 18, Color.WHITE));
-        homeVoiceHint = ui.text("Скажите «Джарвис» — услышу и выполню", 12, Color.argb(215, 255, 255, 255));
-        homeVoiceHint.setMaxLines(3);
-        homeVoiceHint.setEllipsize(TextUtils.TruncateAt.END);
-        jTexts.addView(homeVoiceHint);
-        jarvisBtn.addView(jTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        ImageView jArrow = new ImageView(this);
-        jArrow.setImageResource(R.drawable.ic_next);
-        jArrow.setImageTintList(ColorStateList.valueOf(Color.WHITE));
-        jarvisBtn.addView(jArrow, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
-        jarvisBtn.setOnClickListener(v -> openTab(7));
-        ui.pressable(jarvisBtn);
-        contentBox.addView(jarvisBtn);
 
         // ---------- 3. Live system state ----------
         contentBox.addView(ui.section("Состояние компьютера"));
@@ -2286,6 +2308,28 @@ public class MainActivity extends Activity {
         addFeatureRow(
                 featureTile("Сеть", "Связь и задержка", R.drawable.ic_link, ui.teal(), ui.tealSoft(), () -> openTab(9)),
                 featureTile("Журнал", "История действий", R.drawable.ic_history, ui.accent2(), ui.violetSoft(), () -> showLogDialog()));
+    }
+
+    /** One-tap multi-step presets executed by the existing JARVIS planner (no shell commands). */
+    private void showJarvisScenarios() {
+        final String[] names = {"Рабочий режим", "Музыка", "Кино", "Тихий вечер"};
+        final String[] commands = {
+                "Открой браузер, открой Telegram, включи звук",
+                "Включи Яндекс Музыку, включи любую песню, сделай звук на 45 процентов",
+                "Открой YouTube, сделай звук на 65 процентов",
+                "Пауза, выключи звук, сверни все окна"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Сценарии JARVIS")
+                .setItems(names, (dialog, which) -> {
+                    if (voiceResultView != null) {
+                        voiceResultView.setText("Сценарий: " + names[which]);
+                        voiceResultView.setTextColor(ui.accent());
+                    }
+                    handleVoiceCommand(commands[which], false);
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
     }
 
     // -- Command centre live data ---------------------------------------
@@ -3189,13 +3233,28 @@ public class MainActivity extends Activity {
      */
     static int wakeWordEnd(String lower) {
         if (lower == null) return -1;
-        String[] variants = {"джарвис", "джарвисс", "джарвиз", "жарвис", "джервис", "джарви", "jarvis"};
-        int best = -1;
-        for (String v : variants) {
-            int idx = lower.indexOf(v);
-            if (idx >= 0 && idx <= 12 && (best < 0 || idx + v.length() < best)) best = idx + v.length();
+        String original = lower.trim().replace('ё', 'е');
+        String s = original;
+        int offset = 0;
+        // Only an explicit address at the very beginning counts. Substring search used to
+        // react to ordinary speech and short "джарви" fragments. Optional polite prefixes
+        // are accepted, but the wake word itself must end at a real word boundary.
+        String[] prefixes = {"эй ", "эй, ", "слушай ", "окей ", "привет "};
+        String[] variants = {"джарвис", "джарвисс", "джарвиз", "жарвис", "джервис", "jarvis"};
+        for (String prefix : prefixes) {
+            if (s.startsWith(prefix)) {
+                s = s.substring(prefix.length());
+                offset += prefix.length();
+                break;
+            }
         }
-        return best;
+        for (String v : variants) {
+            if (!s.startsWith(v)) continue;
+            if (s.length() == v.length()) return offset + v.length();
+            char next = s.charAt(v.length());
+            if (!Character.isLetterOrDigit(next)) return offset + v.length();
+        }
+        return -1;
     }
 
     /** Sends diagnostics (voice errors, crash stack traces) to the PC server activity log. */
@@ -4308,7 +4367,7 @@ public class MainActivity extends Activity {
         LinearLayout opts = ui.card();
         wakeWordSwitch = addSwitchRow(opts, "Активация словом «Джарвис»",
                 "Микрофон слушает на главном экране и вкладке «Голос» и ждёт «Джарвис»; после слова скажите команду",
-                prefs.getBoolean("wake_enabled", true), value -> {
+                prefs.getBoolean("wake_enabled", false), value -> {
                     prefs.edit().putBoolean("wake_enabled", value).apply();
                     if (value) {
                         prefs.edit().putBoolean("voice_continuous", true).apply();
@@ -4404,7 +4463,7 @@ public class MainActivity extends Activity {
         autoRestartVoice = prefs.getBoolean("voice_continuous", false);
         if (prefs.getBoolean("voice_speak", true)) initTts();
         // Wake word mode: start listening as soon as the Voice screen is opened.
-        if (prefs.getBoolean("wake_enabled", true) && client != null && !voiceListening && !ttsSpeaking) {
+        if (prefs.getBoolean("wake_enabled", false) && client != null && !voiceListening && !ttsSpeaking) {
             autoRestartVoice = true;
             uiHandler.postDelayed(() -> { if (screen == SCREEN_CONTROL && currentTab == 7 && !destroyed) startVoice(); }, 500);
         }

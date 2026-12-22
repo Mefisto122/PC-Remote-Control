@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "7.0.0"
+VERSION = "7.1.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -2255,6 +2255,11 @@ class WebRemoteAccess:
     """
 
     URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.I)
+    # Free localhost.run tunnels use a generated *.lhr.life hostname. Documentation
+    # links in the SSH banner also contain localhost.run and must not be mistaken
+    # for the tunnel URL.
+    SSH_URL_RE = re.compile(r"https://[a-z0-9-]+\.lhr\.life", re.I)
+    ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -2267,6 +2272,10 @@ class WebRemoteAccess:
         self._detected_url = ""
         self._registered = False
         self._last_lines: deque[str] = deque(maxlen=6)
+        self._provider = "Cloudflare Quick Tunnel"
+        self._provider_version = WEB_CLOUDFLARED_VERSION
+        self._bridge_server = None
+        self._bridge_thread: threading.Thread | None = None
 
     @property
     def binary_path(self) -> Path:
@@ -2334,8 +2343,8 @@ class WebRemoteAccess:
                 "message": self._message,
                 "installed": self._valid_binary(),
                 "enabled": bool(CFG.get("web_remote_enabled", False)),
-                "provider": "Cloudflare Quick Tunnel",
-                "provider_version": WEB_CLOUDFLARED_VERSION,
+                "provider": self._provider,
+                "provider_version": self._provider_version,
             }
 
     def start(self, remember: bool = True) -> dict:
@@ -2348,6 +2357,8 @@ class WebRemoteAccess:
             self._url = ""
             self._detected_url = ""
             self._registered = False
+            self._provider = "Cloudflare Quick Tunnel"
+            self._provider_version = WEB_CLOUDFLARED_VERSION
             self._last_lines.clear()
             self._state = "downloading"
             self._message = "Готовлю защищённый туннель…"
@@ -2361,71 +2372,164 @@ class WebRemoteAccess:
             self._worker.start()
             return self.status()
 
-    def _run(self) -> None:
-        process = None
-        try:
-            if not self._valid_binary():
-                self._set("downloading", "Загружаю компонент защищённого туннеля…")
-                self._download_binary()
-            if self._stopping:
-                return
-            self._set("starting", "Подключаюсь к защищённому шлюзу…")
-            origin_scheme = "https" if USE_TLS and FINGERPRINT_SHORT else "http"
-            command = [
-                str(self.binary_path), "tunnel", "--no-autoupdate",
-                "--protocol", "http2",
-                "--url", f"{origin_scheme}://127.0.0.1:{PORT}",
-            ]
-            if origin_scheme == "https":
-                command.insert(5, "--no-tls-verify")
-            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=creation_flags,
-            )
+    @staticmethod
+    def _popen_kwargs() -> dict:
+        return {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        }
+
+    def _run_cloudflare(self) -> None:
+        if not self._valid_binary():
+            self._set("downloading", "Загружаю компонент защищённого туннеля…")
+            self._download_binary()
+        if self._stopping:
+            return
+        self._set("starting", "Подключаюсь к защищённому шлюзу…")
+        origin_scheme = "https" if USE_TLS and FINGERPRINT_SHORT else "http"
+        command = [
+            str(self.binary_path), "tunnel", "--no-autoupdate",
+            "--protocol", "http2",
+            "--url", f"{origin_scheme}://127.0.0.1:{PORT}",
+        ]
+        if origin_scheme == "https":
+            command.insert(5, "--no-tls-verify")
+        process = subprocess.Popen(command, **self._popen_kwargs())
+        with self._lock:
+            self._process = process
+        if process.stderr is None:
+            raise RuntimeError("Не удалось открыть журнал туннеля")
+        for raw_line in process.stderr:
+            line = raw_line.strip()
+            if not line:
+                continue
             with self._lock:
-                self._process = process
-            if process.stderr is None:
-                raise RuntimeError("Не удалось открыть журнал туннеля")
-            for raw_line in process.stderr:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                with self._lock:
-                    self._last_lines.append(re.sub(r"https?://\S+", "[адрес]", line)[:240])
-                match = self.URL_RE.search(line)
-                if match and not self._stopping:
-                    self._detected_url = match.group(0).rstrip("/")
-                    self._set("starting", "Проверяю подключение через защищённый шлюз…")
-                if "Registered tunnel connection" in line and not self._stopping:
-                    self._registered = True
-                    if self._detected_url:
-                        self._set("online", "Внешний доступ работает", self._detected_url)
-                    else:
-                        self._set("starting", "Получаю внешний адрес…")
-                if self._registered and self._detected_url and self._state != "online":
+                self._last_lines.append(re.sub(r"https?://\S+", "[адрес]", line)[:240])
+            match = self.URL_RE.search(line)
+            if match and not self._stopping:
+                self._detected_url = match.group(0).rstrip("/")
+                self._set("starting", "Проверяю подключение через защищённый шлюз…")
+            if "Registered tunnel connection" in line and not self._stopping:
+                self._registered = True
+                if self._detected_url:
                     self._set("online", "Внешний доступ работает", self._detected_url)
-            return_code = process.wait()
-            if not self._stopping:
-                tail = self._last_lines[-1] if self._last_lines else ""
-                self._set("error", "Туннель остановился" + (f": {tail}" if tail else f" (код {return_code})"), "")
+                else:
+                    self._set("starting", "Получаю внешний адрес…")
+            if self._registered and self._detected_url:
+                with self._lock:
+                    is_online = self._state == "online"
+                if not is_online:
+                    self._set("online", "Внешний доступ работает", self._detected_url)
+        return_code = process.wait()
+        if not self._stopping:
+            tail = self._last_lines[-1] if self._last_lines else ""
+            raise RuntimeError("Шлюз Cloudflare недоступен" + (f": {tail}" if tail else f" (код {return_code})"))
+
+    def _ensure_bridge(self) -> int:
+        """Plain HTTP listener on loopback for providers that terminate TLS themselves."""
+        with self._lock:
+            if self._bridge_server is not None:
+                return int(self._bridge_server.server_address[1])
+            bridge = Server(("127.0.0.1", 0), Handler, None)
+            port = int(bridge.server_address[1])
+            thread = threading.Thread(target=bridge.serve_forever, name="web-remote-bridge", daemon=True)
+            self._bridge_server = bridge
+            self._bridge_thread = thread
+            thread.start()
+            return port
+
+    def _stop_bridge(self) -> None:
+        with self._lock:
+            bridge = self._bridge_server
+            self._bridge_server = None
+            self._bridge_thread = None
+        if bridge is not None:
+            try:
+                bridge.shutdown()
+                bridge.server_close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _find_ssh() -> str:
+        candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH" / "ssh.exe",
+        ]
+        discovered = shutil.which("ssh")
+        if discovered:
+            candidates.insert(0, Path(discovered))
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+        return ""
+
+    def _run_localhost_run(self) -> None:
+        ssh = self._find_ssh()
+        if not ssh:
+            raise RuntimeError("не найден клиент OpenSSH")
+        bridge_port = self._ensure_bridge()
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        known_hosts = CONFIG_DIR / "known_hosts"
+        command = [
+            ssh, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "ServerAliveInterval=30",
+            "-o", "ServerAliveCountMax=3", "-o", "ExitOnForwardFailure=yes",
+            "-R", f"80:127.0.0.1:{bridge_port}", "nokey@localhost.run",
+        ]
+        process = subprocess.Popen(command, **self._popen_kwargs())
+        with self._lock:
+            self._process = process
+        if process.stderr is None:
+            raise RuntimeError("Не удалось открыть журнал резервного туннеля")
+        for raw_line in process.stderr:
+            line = self.ANSI_RE.sub("", raw_line).strip()
+            if not line:
+                continue
+            with self._lock:
+                self._last_lines.append(re.sub(r"https?://\S+", "[адрес]", line)[:240])
+            match = self.SSH_URL_RE.search(line)
+            if match and not self._stopping:
+                url = match.group(0).rstrip("/.,")
+                host = (urlparse(url).hostname or "").lower()
+                if host != "localhost.run" and not host.startswith("docs."):
+                    self._detected_url = url
+                    self._set("online", "Внешний доступ работает", url)
+        return_code = process.wait()
+        if not self._stopping:
+            tail = self._last_lines[-1] if self._last_lines else ""
+            raise RuntimeError("резервный шлюз остановился" + (f": {tail}" if tail else f" (код {return_code})"))
+
+    def _run(self) -> None:
+        try:
+            try:
+                self._run_cloudflare()
+            except Exception as primary:
+                if self._stopping:
+                    return
+                self._set("starting", "Основной шлюз недоступен — включаю резервный…")
+                self._provider = "localhost.run SSH Tunnel"
+                self._provider_version = "OpenSSH"
+                try:
+                    self._run_localhost_run()
+                except Exception as fallback:
+                    raise RuntimeError(str(fallback)[:220]) from primary
         except Exception as exc:
             if not self._stopping:
                 self._set("error", str(exc)[:240] or "Не удалось запустить туннель", "")
         finally:
             with self._lock:
-                if self._process is process:
+                if self._process is not None and self._process.poll() is not None:
                     self._process = None
                 if self._stopping:
                     self._state = "off"
                     self._url = ""
                     self._message = "Внешний доступ выключен"
+            self._stop_bridge()
 
     def stop(self, remember: bool = True) -> dict:
         with self._lock:
@@ -2448,6 +2552,7 @@ class WebRemoteAccess:
                     pass
         self._detected_url = ""
         self._registered = False
+        self._stop_bridge()
         self._set("off", "Внешний доступ выключен", "")
         return self.status()
 
@@ -2533,6 +2638,12 @@ class Handler(BaseHTTPRequestHandler):
         # Without this, every internet visitor would share one rate-limit bucket.
         if address in ("127.0.0.1", "::1") and self.headers.get("Cf-Ray"):
             forwarded = self.headers.get("CF-Connecting-IP", "").strip()
+            try:
+                return str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
+        if address in ("127.0.0.1", "::1") and "localhost.run" in web_remote.status().get("provider", ""):
+            forwarded = self.headers.get("X-Forwarded-For", "").split(",", 1)[0].strip()
             try:
                 return str(ipaddress.ip_address(forwarded))
             except ValueError:

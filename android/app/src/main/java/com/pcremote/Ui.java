@@ -63,10 +63,10 @@ public class Ui {
     // Palette — OBSIDIAN (dark) / AURORA LIGHT
     // ------------------------------------------------------------------
 
-    public int bg() { return dark ? Color.rgb(5, 8, 16) : Color.rgb(241, 244, 250); }
+    public int bg() { return dark ? Color.rgb(3, 7, 18) : Color.rgb(241, 244, 250); }
     public int bgTop() { return dark ? Color.rgb(10, 15, 30) : Color.rgb(252, 253, 255); }
-    public int surface() { return dark ? Color.rgb(16, 21, 35) : Color.rgb(255, 255, 255); }
-    public int surface2() { return dark ? Color.rgb(24, 31, 50) : Color.rgb(232, 238, 249); }
+    public int surface() { return dark ? Color.rgb(13, 20, 38) : Color.rgb(255, 255, 255); }
+    public int surface2() { return dark ? Color.rgb(24, 34, 62) : Color.rgb(232, 238, 249); }
     public int surfaceHi() { return dark ? Color.rgb(31, 40, 64) : Color.rgb(246, 249, 255); }
     public int border() { return dark ? Color.rgb(38, 48, 74) : Color.rgb(214, 222, 238); }
     public int borderSoft() { return dark ? Color.argb(120, 80, 104, 160) : Color.argb(150, 176, 194, 228); }
@@ -75,11 +75,11 @@ public class Ui {
     public int faint() { return dark ? Color.rgb(86, 98, 126) : Color.rgb(140, 152, 178); }
 
     /** Primary accent — electric mint-cyan ("arc reactor"). */
-    public int accent() { return dark ? Color.rgb(45, 226, 208) : Color.rgb(9, 134, 128); }
+    public int accent() { return dark ? Color.rgb(99, 245, 255) : Color.rgb(9, 134, 128); }
     /** Secondary accent — violet. */
-    public int accent2() { return dark ? Color.rgb(139, 108, 255) : Color.rgb(112, 70, 232); }
+    public int accent2() { return dark ? Color.rgb(174, 139, 255) : Color.rgb(112, 70, 232); }
     /** Tertiary accent — blue. */
-    public int teal() { return dark ? Color.rgb(86, 164, 255) : Color.rgb(37, 99, 235); }
+    public int teal() { return dark ? Color.rgb(70, 145, 255) : Color.rgb(37, 99, 235); }
     public int onAccent() { return dark ? Color.rgb(3, 18, 22) : Color.WHITE; }
     public int success() { return dark ? Color.rgb(74, 222, 160) : Color.rgb(15, 150, 90); }
     public int danger() { return dark ? Color.rgb(255, 112, 122) : Color.rgb(214, 52, 66); }
@@ -126,9 +126,9 @@ public class Ui {
 
     /** Hero surface with a faint aurora tint (cyan at top-left, violet at bottom-right). */
     public GradientDrawable aurora(int radiusDp) {
-        int top = dark ? Color.rgb(20, 44, 58) : Color.rgb(226, 246, 244);
-        int mid = dark ? Color.rgb(16, 24, 44) : Color.rgb(244, 247, 255);
-        int bottom = dark ? Color.rgb(24, 20, 52) : Color.rgb(238, 236, 255);
+        int top = dark ? Color.rgb(8, 58, 82) : Color.rgb(226, 246, 244);
+        int mid = dark ? Color.rgb(15, 23, 52) : Color.rgb(244, 247, 255);
+        int bottom = dark ? Color.rgb(52, 24, 92) : Color.rgb(238, 236, 255);
         GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{top, mid, bottom});
         shape.setCornerRadius(dp(radiusDp));
         shape.setStroke(dp(1), dark ? Color.rgb(46, 78, 92) : Color.rgb(190, 216, 232));
