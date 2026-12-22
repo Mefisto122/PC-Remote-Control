@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "9.1.0"
+VERSION = "9.2.0"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -1759,7 +1759,8 @@ def perform_action(action: str) -> None:
         pyautogui.press(action)
     elif action == "lock":
         _require_windows()
-        subprocess.Popen(["rundll32.exe", "user32.dll,LockWorkStation"], close_fds=True)
+        if not ctypes.windll.user32.LockWorkStation():
+            raise RuntimeError("Windows не приняла команду блокировки")
     elif action == "sleep":
         _require_windows()
         subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], close_fds=True)
@@ -1804,9 +1805,14 @@ def save_screenshot() -> str:
     _require_windows()
     if ImageGrab is None:
         raise RuntimeError("Pillow не установлен — скриншот недоступен")
-    image = ImageGrab.grab()
+    try:
+        image = ImageGrab.grab(all_screens=True)
+    except TypeError:
+        # Older Pillow builds do not support all_screens.
+        image = ImageGrab.grab()
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    name = "screenshot_" + time.strftime("%Y%m%d_%H%M%S") + ".png"
+    milliseconds = int((time.time() % 1) * 1000)
+    name = "screenshot_" + time.strftime("%Y%m%d_%H%M%S") + f"_{milliseconds:03d}" + ".png"
     image.save(str(UPLOAD_DIR / name))
     return f"Скриншот сохранён: {name}"
 
@@ -1826,11 +1832,222 @@ def run_action(action: str) -> str:
         return set_keep_awake(False)
     if value == "screenshot":
         return save_screenshot()
+    if value in ("show_desktop", "minimize_all"):
+        if jarvis is not None:
+            return str(jarvis.minimize_all().get("detail") or "Окна свёрнуты")
+        perform_key("win+d")
+        return _ACTION_DETAILS.get(value, value)
     if value in _EXTRA_KEYS:
         perform_key(_EXTRA_KEYS[value])
         return _ACTION_DETAILS.get(value, value)
     perform_action(value)
     return _ACTION_DETAILS.get(value, value)
+
+
+# ---- user scenarios and JARVIS memory --------------------------------------
+
+_ROUTINE_NO_VALUE = {
+    "media_playpause", "media_next", "media_prev", "media_stop",
+    "minimize_all", "screenshot", "lock",
+}
+_ROUTINE_VALUE_ACTIONS = {
+    "open_app", "open_url", "volume", "key", "wait", "clipboard",
+}
+
+
+def _routine_records() -> list[dict]:
+    raw = CFG.get("routines", [])
+    if not isinstance(raw, list):
+        return []
+    return [dict(item) for item in raw if isinstance(item, dict) and item.get("id")]
+
+
+def _normalize_routine_name(value: str) -> str:
+    """Compare scenario names without case, punctuation or extra spaces."""
+    text = str(value or "").strip().casefold().replace("ё", "е")
+    text = re.sub(r"[^\w\s-]+", " ", text, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", text).strip(" -")
+
+
+def _clean_routine_steps(raw_steps) -> list[dict]:
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise ValueError("Добавьте хотя бы один шаг сценария")
+    if len(raw_steps) > 20:
+        raise ValueError("В сценарии может быть не больше 20 шагов")
+    cleaned: list[dict] = []
+    for index, raw in enumerate(raw_steps, start=1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Шаг {index}: некорректный формат")
+        action = str(raw.get("action", "")).strip().lower()
+        if action in _ROUTINE_NO_VALUE:
+            cleaned.append({"action": action, "value": ""})
+            continue
+        if action not in _ROUTINE_VALUE_ACTIONS:
+            raise ValueError(f"Шаг {index}: действие не поддерживается")
+        value = str(raw.get("value", "")).strip()
+        if action == "volume":
+            try:
+                level = int(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"Шаг {index}: громкость должна быть числом от 0 до 100")
+            if not 0 <= level <= 100:
+                raise ValueError(f"Шаг {index}: громкость должна быть от 0 до 100")
+            value = str(level)
+        elif action == "wait":
+            try:
+                seconds = float(value.replace(",", "."))
+            except (TypeError, ValueError):
+                raise ValueError(f"Шаг {index}: пауза должна быть числом секунд")
+            if not 0.05 <= seconds <= 10:
+                raise ValueError(f"Шаг {index}: пауза должна быть от 0,05 до 10 секунд")
+            value = str(round(seconds, 2))
+        elif not value:
+            raise ValueError(f"Шаг {index}: укажите значение для действия")
+        limit = 10000 if action == "clipboard" else 500
+        if len(value) > limit:
+            raise ValueError(f"Шаг {index}: слишком длинное значение")
+        cleaned.append({"action": action, "value": value})
+    return cleaned
+
+
+def save_routine(payload: dict) -> dict:
+    name = re.sub(r"[\x00-\x1f\x7f]", "", str(payload.get("name", ""))).strip()[:60]
+    if not name:
+        raise ValueError("Укажите название сценария")
+    steps = _clean_routine_steps(payload.get("steps"))
+    routine_id = re.sub(r"[^A-Za-z0-9_-]", "", str(payload.get("id", "")))[:40]
+    with _lock:
+        routines = _routine_records()
+        normalized_name = _normalize_routine_name(name)
+        if any(_normalize_routine_name(str(item.get("name", ""))) == normalized_name and item.get("id") != routine_id for item in routines):
+            raise ValueError("Сценарий с таким названием уже есть")
+        if routine_id:
+            existing = next((item for item in routines if item.get("id") == routine_id), None)
+            if existing is None:
+                raise ValueError("Сценарий не найден")
+            existing.update({"name": name, "steps": steps})
+            saved = existing
+        else:
+            if len(routines) >= 30:
+                raise ValueError("Достигнут лимит: не больше 30 сценариев")
+            saved = {"id": "r-" + secrets.token_hex(5), "name": name, "steps": steps}
+            routines.append(saved)
+        CFG["routines"] = routines
+        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+    return saved
+
+
+def delete_routine(routine_id: str) -> None:
+    routine_id = re.sub(r"[^A-Za-z0-9_-]", "", str(routine_id))[:40]
+    with _lock:
+        routines = _routine_records()
+        kept = [item for item in routines if item.get("id") != routine_id]
+        if len(kept) == len(routines):
+            raise ValueError("Сценарий не найден")
+        CFG["routines"] = kept
+        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+
+
+def _run_routine_step(step: dict) -> str:
+    action = str(step.get("action", "")).lower().strip()
+    value = str(step.get("value", "")).strip()
+    if action == "open_app":
+        if jarvis is None:
+            raise RuntimeError("JARVIS-модуль недоступен")
+        return str(jarvis.open_app(value).get("detail") or f"Открыто: {value}")
+    if action == "open_url":
+        return open_app("web_open", value)
+    if action == "volume":
+        if jarvis is None:
+            raise RuntimeError("JARVIS-модуль недоступен")
+        return str(jarvis.set_volume(int(value)).get("detail") or f"Громкость {value}%")
+    if action.startswith("media_"):
+        if jarvis is None:
+            raise RuntimeError("JARVIS-модуль недоступен")
+        media_action = action[len("media_"):]
+        return str(jarvis.media_control(media_action).get("detail") or "Медиа-команда выполнена")
+    if action == "minimize_all":
+        return run_action("show_desktop")
+    if action == "screenshot":
+        return save_screenshot()
+    if action == "lock":
+        perform_action("lock")
+        return "Компьютер заблокирован"
+    if action == "key":
+        perform_key(value)
+        return "Клавиши: " + value
+    if action == "wait":
+        time.sleep(float(value))
+        return "Пауза выполнена"
+    if action == "clipboard":
+        write_clipboard(value)
+        return "Текст отправлен в буфер обмена"
+    raise ValueError("Действие сценария не поддерживается")
+
+
+def run_routine(identifier: str = "", name: str = "") -> dict:
+    wanted_id = str(identifier or "").strip()
+    wanted_name = _normalize_routine_name(name)
+    with _lock:
+        routines = _routine_records()
+    routine = next((item for item in routines if wanted_id and item.get("id") == wanted_id), None)
+    if routine is None and wanted_name:
+        routine = next((item for item in routines if _normalize_routine_name(str(item.get("name", ""))) == wanted_name), None)
+    if routine is None:
+        raise ValueError("Сценарий не найден")
+    completed: list[str] = []
+    for index, step in enumerate(routine.get("steps", []), start=1):
+        try:
+            completed.append(_run_routine_step(step))
+        except Exception as exc:
+            note_activity(f"Сценарий «{routine.get('name')}»: шаг {index} — {exc}", ok=False)
+            done = "; ".join(completed)
+            raise RuntimeError(f"Шаг {index} не выполнен: {exc}" + (f". До этого: {done}" if done else ""))
+    detail = f"Сценарий «{routine.get('name')}» выполнен: {len(completed)} шаг(ов)"
+    note_activity(detail)
+    return {"ok": True, "detail": detail, "completed": completed, "routine": routine}
+
+
+def _memory_records() -> list[dict]:
+    raw = CFG.get("memory_notes", [])
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for item in raw:
+        if isinstance(item, dict) and item.get("id") and str(item.get("text", "")).strip():
+            result.append({"id": str(item["id"]), "text": str(item["text"]).strip(), "created": int(item.get("created", 0) or 0)})
+        elif isinstance(item, str) and item.strip():
+            result.append({"id": "m-" + secrets.token_hex(5), "text": item.strip(), "created": 0})
+    return result
+
+
+def add_memory_note(text: str) -> dict:
+    note = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", str(text or "")).strip()[:600]
+    if not note:
+        raise ValueError("Текст заметки пуст")
+    with _lock:
+        notes = _memory_records()
+        existing = next((item for item in notes if item["text"].casefold() == note.casefold()), None)
+        if existing is not None:
+            return existing
+        if len(notes) >= 50:
+            raise ValueError("В памяти уже 50 заметок — удалите лишние")
+        saved = {"id": "m-" + secrets.token_hex(5), "text": note, "created": int(time.time())}
+        notes.append(saved)
+        CFG["memory_notes"] = notes
+        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
+    return saved
+
+
+def delete_memory_note(note_id: str) -> None:
+    note_id = re.sub(r"[^A-Za-z0-9_-]", "", str(note_id))[:40]
+    with _lock:
+        notes = _memory_records()
+        kept = [item for item in notes if item["id"] != note_id]
+        if len(kept) == len(notes):
+            raise ValueError("Заметка не найдена")
+        CFG["memory_notes"] = kept
+        _atomic_write(CONFIG_FILE, json.dumps(CFG, ensure_ascii=False, indent=2))
 
 
 # ---- allow-listed apps / sites (voice assistant) ---------------------------
@@ -2779,6 +2996,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.fail(501, "JARVIS-модуль недоступен на сервере")
                 monitors = jarvis.list_monitors()
                 return self.send_json(200, {"ok": True, "monitors": monitors, "count": len(monitors)})
+            if parsed.path == "/api/brightness":
+                if jarvis is None:
+                    return self.fail(501, "JARVIS-модуль недоступен на сервере")
+                return self.send_json(200, jarvis.get_brightness())
             if parsed.path == "/api/windows":
                 if jarvis is None:
                     return self.fail(501, "JARVIS-модуль недоступен на сервере")
@@ -2792,6 +3013,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "apps": [{"name": a["name"], "exe": a.get("exe", "")} for a in apps]})
             if parsed.path == "/api/clipboard":
                 return self.send_json(200, {"ok": True, "text": read_clipboard()[:100_000]})
+            if parsed.path == "/api/routines":
+                return self.send_json(200, {"ok": True, "routines": _routine_records()})
+            if parsed.path == "/api/memory":
+                return self.send_json(200, {"ok": True, "notes": _memory_records()})
             if parsed.path == "/api/files":
                 files = []
                 for item in sorted(UPLOAD_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -2916,7 +3141,26 @@ class Handler(BaseHTTPRequestHandler):
                     note_activity(f"{raw_action}: {exc}", ok=False)
                     raise
                 note_activity(detail or raw_action)
-                return self.send_json(200, {"ok": True, "detail": detail})
+                response = {"ok": True, "detail": detail}
+                if raw_action.strip().lower() == "screenshot":
+                    prefix = "Скриншот сохранён: "
+                    if str(detail).startswith(prefix):
+                        response["file"] = str(detail)[len(prefix):]
+                return self.send_json(200, response)
+            if parsed.path == "/api/routines":
+                body = json_body(self, 128 * 1024)
+                saved = save_routine(body)
+                note_activity("Сохранён сценарий: " + saved["name"])
+                return self.send_json(200, {"ok": True, "routine": saved, "detail": "Сценарий сохранён"})
+            if parsed.path == "/api/routines/run":
+                body = json_body(self, 32 * 1024)
+                result = run_routine(str(body.get("id", "")), str(body.get("name", "")))
+                return self.send_json(200, result)
+            if parsed.path == "/api/memory":
+                body = json_body(self, 32 * 1024)
+                saved = add_memory_note(str(body.get("text", "")))
+                note_activity("JARVIS запомнил заметку")
+                return self.send_json(200, {"ok": True, "note": saved, "detail": "Заметка сохранена"})
             if parsed.path == "/api/open":
                 body = json_body(self)
                 app_id = str(body.get("app", ""))
@@ -2931,7 +3175,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "detail": detail})
             # ---- JARVIS 4.0: apps, windows, monitors, audio, media, files, system ----
             if parsed.path.startswith("/api/apps/") or parsed.path.startswith("/api/windows/") \
-                    or parsed.path in ("/api/volume", "/api/media", "/api/files/open", "/api/files/search",
+                    or parsed.path in ("/api/volume", "/api/brightness", "/api/media", "/api/files/open", "/api/files/search",
                                        "/api/files/mkdir", "/api/files/rename", "/api/files/move", "/api/system"):
                 if jarvis is None:
                     return self.fail(501, "JARVIS-модуль недоступен на сервере")
@@ -2972,7 +3216,9 @@ class Handler(BaseHTTPRequestHandler):
                                                 "minimize": f"Свернул {win['title']}",
                                                 "restore": f"Восстановил {win['title']}",
                                                 "close": f"Закрыл {win['title']}",
-                                                "focus": f"Активировал {win['title']}"}.get(action, "Готово")
+                                                "focus": f"Активировал {win['title']}",
+                                                "topmost": f"Закрепил {win['title']} поверх остальных окон",
+                                                "not_topmost": f"Снял закрепление окна {win['title']}"}.get(action, "Готово")
                     elif parsed.path == "/api/volume":
                         app_name = str(body.get("app", "")).strip()
                         if "mute" in body and body.get("mute") is not None:
@@ -2989,6 +3235,19 @@ class Handler(BaseHTTPRequestHandler):
                             result = jarvis.set_volume(current + delta)
                         else:
                             result = jarvis.get_volume()
+                    elif parsed.path == "/api/brightness":
+                        if "level" not in body and "delta" not in body:
+                            result = jarvis.get_brightness()
+                        elif "delta" in body and body.get("delta") is not None:
+                            current = jarvis.get_brightness().get("brightness")
+                            if current is None:
+                                raise RuntimeError("Монитор не поддерживает управление яркостью")
+                            delta = max(-100, min(100, int(body.get("delta"))))
+                            result = jarvis.set_brightness(int(current) + delta)
+                        else:
+                            monitor = body.get("monitor")
+                            monitor_index = int(monitor) if monitor not in (None, "") else None
+                            result = jarvis.set_brightness(int(body.get("level")), monitor_index)
                     elif parsed.path == "/api/media":
                         result = jarvis.media_control(str(body.get("action", "")))
                     elif parsed.path == "/api/files/open":
@@ -3228,6 +3487,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.fail(404, "Файл не найден")
                 path.unlink()
                 return self.send_json(200, {"ok": True})
+            if parsed.path == "/api/routines":
+                routine_id = parse_qs(parsed.query).get("id", [""])[0]
+                delete_routine(routine_id)
+                return self.send_json(200, {"ok": True, "detail": "Сценарий удалён"})
+            if parsed.path == "/api/memory":
+                note_id = parse_qs(parsed.query).get("id", [""])[0]
+                delete_memory_note(note_id)
+                return self.send_json(200, {"ok": True, "detail": "Заметка удалена"})
             self.fail(404, "Маршрут не найден")
         except (ValueError, KeyError, TypeError) as exc:
             self.fail(400, str(exc) or "Некорректный запрос")

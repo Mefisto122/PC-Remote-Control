@@ -64,6 +64,12 @@ SW_MINIMIZE = 6
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x0008
 MONITOR_DEFAULTTONEAREST = 2
 MONITORINFOF_PRIMARY = 1
 WM_CLOSE = 0x0010
@@ -90,6 +96,8 @@ if IS_WINDOWS:
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.BringWindowToTop.argtypes = [wintypes.HWND]
@@ -160,6 +168,119 @@ def list_monitors() -> list[dict]:
             "left": m["left"], "top": m["top"], "width": m["width"], "height": m["height"],
         })
     return result
+
+
+if IS_WINDOWS:
+    class _PHYSICAL_MONITOR(ctypes.Structure):
+        _fields_ = [
+            ("hPhysicalMonitor", wintypes.HANDLE),
+            ("szPhysicalMonitorDescription", wintypes.WCHAR * 128),
+        ]
+
+
+def _brightness_entries(level: int | None = None, monitor_index: int | None = None) -> list[dict]:
+    """Read (and optionally set) DDC/CI brightness for physical monitors."""
+    _require_windows()
+    try:
+        dxva2 = ctypes.windll.dxva2
+        dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR.restype = wintypes.BOOL
+        dxva2.GetPhysicalMonitorsFromHMONITOR.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(_PHYSICAL_MONITOR)
+        ]
+        dxva2.GetPhysicalMonitorsFromHMONITOR.restype = wintypes.BOOL
+        dxva2.GetMonitorBrightness.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+        ]
+        dxva2.GetMonitorBrightness.restype = wintypes.BOOL
+        dxva2.SetMonitorBrightness.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        dxva2.SetMonitorBrightness.restype = wintypes.BOOL
+        dxva2.DestroyPhysicalMonitor.argtypes = [wintypes.HANDLE]
+    except Exception as exc:
+        raise RuntimeError("Управление яркостью недоступно в этой версии Windows") from exc
+
+    by_handle = {int(m["hmon"]): m for m in _raw_monitors()}
+    found: list[dict] = []
+
+    def _cb(hmon, hdc, rect, lparam):
+        info = by_handle.get(int(hmon))
+        if info is None:
+            return True
+        entry = {
+            "index": info["index"], "name": info["name"], "primary": bool(info["primary"]),
+            "supported": False, "brightness": None, "min": 0, "max": 100, "description": "",
+        }
+        count = wintypes.DWORD(0)
+        if not dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, ctypes.byref(count)) or not count.value:
+            found.append(entry)
+            return True
+        physical = (_PHYSICAL_MONITOR * count.value)()
+        if not dxva2.GetPhysicalMonitorsFromHMONITOR(hmon, count, physical):
+            found.append(entry)
+            return True
+        chosen = None
+        for i in range(count.value):
+            item = physical[i]
+            minimum = wintypes.DWORD(0)
+            maximum = wintypes.DWORD(0)
+            current = wintypes.DWORD(0)
+            ok = bool(dxva2.GetMonitorBrightness(
+                item.hPhysicalMonitor, ctypes.byref(minimum), ctypes.byref(maximum), ctypes.byref(current)
+            ))
+            candidate = {
+                "index": info["index"], "name": info["name"], "primary": bool(info["primary"]),
+                "supported": ok, "brightness": int(current.value) if ok else None,
+                "min": int(minimum.value), "max": int(maximum.value),
+                "description": str(item.szPhysicalMonitorDescription or ""),
+            }
+            if ok and chosen is None:
+                chosen = candidate
+                if level is not None and (monitor_index is None or monitor_index == info["index"]):
+                    target = minimum.value + round((maximum.value - minimum.value) * level / 100.0)
+                    if dxva2.SetMonitorBrightness(item.hPhysicalMonitor, int(target)):
+                        after = wintypes.DWORD(0)
+                        if dxva2.GetMonitorBrightness(
+                            item.hPhysicalMonitor, ctypes.byref(minimum), ctypes.byref(maximum), ctypes.byref(after)
+                        ):
+                            chosen["brightness"] = int(after.value)
+                    else:
+                        chosen["supported"] = False
+            dxva2.DestroyPhysicalMonitor(item.hPhysicalMonitor)
+        found.append(chosen or entry)
+        return True
+
+    user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(_cb), 0)
+    found.sort(key=lambda item: item["index"])
+    if level is not None:
+        applied = [item for item in found if item["supported"] and (monitor_index is None or item["index"] == monitor_index)]
+        if not applied:
+            raise RuntimeError("Монитор не поддерживает управление яркостью через DDC/CI")
+    return found
+
+
+def get_brightness() -> dict:
+    monitors = _brightness_entries()
+    supported = [item for item in monitors if item["supported"]]
+    return {
+        "ok": True, "monitors": monitors, "supported": bool(supported),
+        "brightness": supported[0]["brightness"] if supported else None,
+        "detail": (f"Яркость {supported[0]['brightness']}%" if supported else "Мониторы не поддерживают управление яркостью"),
+    }
+
+
+def set_brightness(level: int, monitor_index: int | None = None) -> dict:
+    try:
+        value = max(0, min(100, int(level)))
+    except (TypeError, ValueError):
+        raise ValueError("Яркость должна быть числом от 0 до 100")
+    monitors = _brightness_entries(level=value, monitor_index=monitor_index)
+    supported = [item for item in monitors if item["supported"]]
+    return {
+        "ok": True, "monitors": monitors, "supported": True,
+        "brightness": supported[0]["brightness"] if supported else value,
+        "detail": f"Яркость установлена: {value}%",
+    }
 
 
 def _monitor_for_hwnd(hwnd) -> int | None:
@@ -259,6 +380,13 @@ def _is_cloaked(hwnd) -> bool:
         return False
 
 
+def _is_topmost(hwnd) -> bool:
+    try:
+        return bool(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)
+    except Exception:
+        return False
+
+
 def list_windows() -> list[dict]:
     _require_windows()
     my_pid = os.getpid()
@@ -287,6 +415,7 @@ def list_windows() -> list[dict]:
             "width": max(0, rect.right - rect.left), "height": max(0, rect.bottom - rect.top),
             "minimized": bool(user32.IsIconic(hwnd)),
             "maximized": bool(user32.IsZoomed(hwnd)),
+            "topmost": _is_topmost(hwnd),
             "foreground": int(hwnd) == int(foreground),
         })
         return True
@@ -450,6 +579,12 @@ def window_action(hwnd: int, action: str) -> dict:
         user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
     elif action in ("focus", "activate"):
         return {"ok": activate_window(hwnd), "window": title}
+    elif action in ("topmost", "always_on_top", "pin"):
+        if not user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE):
+            raise RuntimeError("Windows не разрешила закрепить окно поверх остальных")
+    elif action in ("not_topmost", "normal_z", "unpin"):
+        if not user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE):
+            raise RuntimeError("Windows не разрешила снять закрепление окна")
     else:
         raise ValueError("Неизвестное действие с окном")
     time.sleep(0.25)
@@ -458,16 +593,26 @@ def window_action(hwnd: int, action: str) -> dict:
         "ok": True, "window": title, "alive": alive,
         "minimized": alive and bool(user32.IsIconic(hwnd)),
         "maximized": alive and bool(user32.IsZoomed(hwnd)),
+        "topmost": alive and _is_topmost(hwnd),
     }
 
 
 def minimize_all() -> dict:
     _require_windows()
-    user32.keybd_event(0x5B, 0, 0, 0)  # LWIN
-    user32.keybd_event(ord("D"), 0, 0, 0)
-    user32.keybd_event(ord("D"), 0, KEYEVENTF_KEYUP, 0)
-    user32.keybd_event(0x5B, 0, KEYEVENTF_KEYUP, 0)
-    return {"ok": True, "detail": "Свернул все окна"}
+    # Minimize each visible application window directly. The previous Win+D
+    # key injection could be ignored when focus was changing or UAC was active,
+    # and a second press unexpectedly restored all windows.
+    minimized = 0
+    for window in list_windows():
+        hwnd = int(window.get("hwnd") or 0)
+        if not hwnd or window.get("minimized") or not user32.IsWindow(hwnd):
+            continue
+        user32.ShowWindow(hwnd, SW_MINIMIZE)
+        minimized += 1
+    if minimized:
+        time.sleep(0.15)
+    detail = f"Свернул окон: {minimized}" if minimized else "Все окна уже свёрнуты"
+    return {"ok": True, "detail": detail, "count": minimized}
 
 
 # ---------------------------------------------------------------------------

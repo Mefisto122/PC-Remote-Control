@@ -11,16 +11,27 @@
     remote: null,
     remoteTimer: 0,
     dashboardTimer: 0,
+    dashboardBusy: false,
+    dashboardFailures: 0,
     clockTimer: 0,
     screenTimer: 0,
     screenLive: true,
     screenBusy: false,
+    screenDelay: 900,
+    screenQualityMode: "auto",
     screenObjectUrl: "",
+    controlPreviewLive: !(window.matchMedia && window.matchMedia("(max-width: 820px)").matches),
     controlPreviewBusy: false,
     controlPreviewObjectUrl: "",
+    activitySignature: "",
+    windowsSignature: "",
+    screenshotObjectUrl: "",
     confirmResolve: null,
     recognition: null,
-    appsLoaded: false
+    appsLoaded: false,
+    routines: [],
+    routineEditingId: "",
+    memoryNotes: []
   };
 
   function icon(name) {
@@ -52,6 +63,7 @@
 
   function formatError(error) {
     if (!error) return "Операция не выполнена";
+    if (error.name === "AbortError") return "Компьютер не ответил вовремя. Проверьте связь и повторите.";
     if (error.name === "TypeError") return "Нет связи с компьютером. Проверьте, что сервер и интернет работают.";
     return error.message || "Операция не выполнена";
   }
@@ -74,6 +86,8 @@
 
   async function api(path, options) {
     const opts = Object.assign({}, options || {});
+    const timeoutMs = Number(opts.timeout) > 0 ? Number(opts.timeout) : 15000;
+    delete opts.timeout;
     const headers = Object.assign({ "Accept": "application/json" }, opts.headers || {});
     if (state.token) headers.Authorization = "Bearer " + state.token;
     if (opts.json !== undefined) {
@@ -82,13 +96,18 @@
       delete opts.json;
     }
     opts.headers = headers;
+    const controller = new AbortController();
+    opts.signal = controller.signal;
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
     let response;
     try {
       response = await fetch(path, opts);
     } catch (error) {
       const networkError = new Error("Нет связи с компьютером");
-      networkError.name = "TypeError";
+      networkError.name = error && error.name === "AbortError" ? "AbortError" : "TypeError";
       throw networkError;
+    } finally {
+      window.clearTimeout(timeout);
     }
     let data = null;
     const text = await response.text();
@@ -109,12 +128,18 @@
     return api(path, { method: "POST", json: body || {} });
   }
 
-  async function rawRequest(path) {
+  async function rawRequest(path, timeoutMs) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000);
     let response;
     try {
-      response = await fetch(path, { headers: { Authorization: "Bearer " + state.token }, cache: "no-store" });
-    } catch (_) {
-      throw new Error("Нет связи с компьютером");
+      response = await fetch(path, { headers: { Authorization: "Bearer " + state.token }, cache: "no-store", signal: controller.signal });
+    } catch (error) {
+      const failure = new Error("Нет связи с компьютером");
+      failure.name = error && error.name === "AbortError" ? "AbortError" : "TypeError";
+      throw failure;
+    } finally {
+      window.clearTimeout(timeout);
     }
     if (response.status === 401) {
       expireSession();
@@ -159,6 +184,46 @@
     try {
       return new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "short" }).format(new Date(timestamp * 1000));
     } catch (_) { return ""; }
+  }
+
+  function hexToRgb(hex) {
+    const value = String(hex || "").replace("#", "");
+    if (!/^[0-9a-f]{6}$/i.test(value)) return [93, 231, 255];
+    return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+  }
+
+  function shadeHex(hex, percent) {
+    const rgb = hexToRgb(hex).map((part) => Math.max(0, Math.min(255, Math.round(part + (percent < 0 ? part : 255 - part) * percent / 100))));
+    return "#" + rgb.map((part) => part.toString(16).padStart(2, "0")).join("");
+  }
+
+  function rgba(hex, alpha) {
+    const rgb = hexToRgb(hex);
+    return "rgba(" + rgb.join(", ") + ", " + alpha + ")";
+  }
+
+  function applyPalette(primary, secondary, persist) {
+    const first = /^#[0-9a-f]{6}$/i.test(primary || "") ? primary : "#5de7ff";
+    const second = /^#[0-9a-f]{6}$/i.test(secondary || "") ? secondary : "#9875ff";
+    const root = document.documentElement.style;
+    root.setProperty("--cyan", first);
+    root.setProperty("--cyan-strong", shadeHex(first, -18));
+    root.setProperty("--cyan-soft", rgba(first, 0.12));
+    root.setProperty("--violet", second);
+    root.setProperty("--violet-soft", rgba(second, 0.14));
+    root.setProperty("--atmosphere-a", rgba(first, 0.14));
+    root.setProperty("--atmosphere-b", rgba(second, 0.12));
+    if ($("#accentA")) $("#accentA").value = first;
+    if ($("#accentB")) $("#accentB").value = second;
+    if (persist) {
+      try { localStorage.setItem("jarvis_web_palette", JSON.stringify({ primary: first, secondary: second })); } catch (_) { /* storage disabled */ }
+    }
+  }
+
+  function loadPalette() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem("jarvis_web_palette") || "null"); } catch (_) { saved = null; }
+    applyPalette(saved && saved.primary, saved && saved.secondary, false);
   }
 
   function updateClock() {
@@ -222,12 +287,13 @@
   }
 
   function stopPolling() {
-    window.clearInterval(state.dashboardTimer);
+    window.clearTimeout(state.dashboardTimer);
     window.clearInterval(state.clockTimer);
     window.clearTimeout(state.screenTimer);
     window.clearTimeout(state.remoteTimer);
     state.dashboardTimer = 0;
     state.screenTimer = 0;
+    state.dashboardBusy = false;
   }
 
   async function enterApp() {
@@ -236,16 +302,16 @@
     updateClock();
     state.clockTimer = window.setInterval(updateClock, 1000);
     try {
+      const started = performance.now();
       const results = await Promise.all([api("/api/info"), api("/api/dashboard")]);
+      updateLatency(performance.now() - started, false);
       state.info = results[0];
       renderInfo();
       applyDashboard(results[1]);
       await loadRemote(false);
       const requested = location.hash.replace("#", "");
-      switchView($$(".nav-item").some((item) => item.dataset.view === requested) ? requested : "dashboard");
-      state.dashboardTimer = window.setInterval(() => {
-        if (!document.hidden && state.token) refreshDashboard(true);
-      }, 2200);
+      switchView($$("[data-view]").some((item) => item.dataset.view === requested) ? requested : "dashboard");
+      scheduleDashboard(2600);
     } catch (error) {
       if (state.token) toast(formatError(error), "error");
     }
@@ -265,9 +331,9 @@
   }
 
   function switchView(name) {
-    if (!$$(".nav-item").some((item) => item.dataset.view === name)) name = "dashboard";
+    if (!$$("[data-view]").some((item) => item.dataset.view === name)) name = "dashboard";
     state.view = name;
-    $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === name));
+    $$(".nav-item, .dock-item").forEach((item) => item.classList.toggle("active", item.dataset.view === name));
     $$("[data-view-panel]").forEach((panel) => {
       const active = panel.dataset.viewPanel === name;
       panel.hidden = !active;
@@ -278,10 +344,15 @@
     $("#viewScroll").scrollTop = 0;
     window.clearTimeout(state.screenTimer);
     if (name === "screen") captureScreen();
-    if (name === "control") captureControlPreview();
+    if (name === "control") {
+      updatePreviewToggle();
+      if (state.controlPreviewLive) captureControlPreview();
+    }
+    if (name === "routines") loadRoutines();
     if (name === "files") loadFiles();
-    if (name === "system") loadSystem();
-    if (name === "settings") { renderInfo(); loadRemote(false); }
+    if (name === "system") { loadSystem(); loadBrightness(); }
+    if (name === "settings") { renderInfo(); loadRemote(false); loadMemory(); }
+    scheduleDashboard(name === "dashboard" ? 1800 : name === "system" ? 3500 : 6500);
   }
 
   function openSidebar() {
@@ -294,13 +365,45 @@
     $("#sidebarScrim").hidden = true;
   }
 
+  function updateLatency(ms, failed) {
+    const badge = $("#latencyBadge");
+    const label = $("#latencyText");
+    if (!badge || !label) return;
+    badge.className = "latency-badge";
+    if (failed) {
+      badge.classList.add("bad");
+      label.textContent = "Нет ответа";
+      return;
+    }
+    const value = Math.max(0, Math.round(ms));
+    badge.classList.add(value < 280 ? "good" : value < 850 ? "warn" : "bad");
+    label.textContent = value >= 1000 ? "Задержка " + (value / 1000).toFixed(1).replace(".", ",") + " с" : "Онлайн · " + value + " мс";
+  }
+
+  function scheduleDashboard(delay) {
+    window.clearTimeout(state.dashboardTimer);
+    if (!state.token || document.hidden) return;
+    state.dashboardTimer = window.setTimeout(() => refreshDashboard(true), Math.max(250, Number(delay) || 3000));
+  }
+
   async function refreshDashboard(silent) {
+    if (state.dashboardBusy || !state.token || document.hidden) return;
+    state.dashboardBusy = true;
+    const started = performance.now();
     try {
-      const data = await api("/api/dashboard");
+      const data = await api("/api/dashboard", { timeout: 12000 });
       applyDashboard(data);
-      if (state.view === "system") renderWindows(data.windows || []);
+      if (state.view === "system") loadSystem();
+      state.dashboardFailures = 0;
+      updateLatency(performance.now() - started, false);
+      scheduleDashboard(state.view === "dashboard" ? 3000 : state.view === "system" ? 4500 : 8000);
     } catch (error) {
+      state.dashboardFailures += 1;
+      updateLatency(0, true);
       if (!silent && state.token) toast(formatError(error), "error");
+      scheduleDashboard(Math.min(15000, 2500 * Math.pow(2, Math.min(3, state.dashboardFailures - 1))));
+    } finally {
+      state.dashboardBusy = false;
     }
   }
 
@@ -308,6 +411,13 @@
     const numeric = Math.max(0, Math.min(100, Number(value) || 0));
     const gauge = $("#" + id + "Gauge");
     gauge.style.setProperty("--value", numeric.toFixed(1));
+  }
+
+  function setText(selector, value) {
+    const element = $(selector);
+    if (!element) return;
+    const text = String(value);
+    if (element.textContent !== text) element.textContent = text;
   }
 
   function applyDashboard(data) {
@@ -318,19 +428,19 @@
     const diskTotal = Number(stats.disk_total);
     const diskFree = Number(stats.disk_free);
     const diskUsed = diskTotal > 0 ? ((diskTotal - diskFree) / diskTotal) * 100 : NaN;
-    $("#cpuValue").textContent = Number.isFinite(cpu) ? Math.round(cpu) : "—";
+    setText("#cpuValue", Number.isFinite(cpu) ? Math.round(cpu) : "—");
     setGauge("cpu", cpu);
-    $("#cpuDetail").textContent = (stats.cpu_count || "—") + " логических ядер";
-    $("#ramValue").textContent = Number.isFinite(ram) ? Math.round(ram) : "—";
+    setText("#cpuDetail", (stats.cpu_count || "—") + " логических ядер");
+    setText("#ramValue", Number.isFinite(ram) ? Math.round(ram) : "—");
     setGauge("ram", ram);
-    $("#ramDetail").textContent = formatBytes(stats.mem_used) + " из " + formatBytes(stats.mem_total);
-    $("#diskValue").textContent = Number.isFinite(diskUsed) ? Math.round(diskUsed) : "—";
+    setText("#ramDetail", formatBytes(stats.mem_used) + " из " + formatBytes(stats.mem_total));
+    setText("#diskValue", Number.isFinite(diskUsed) ? Math.round(diskUsed) : "—");
     setGauge("disk", diskUsed);
-    $("#diskDetail").textContent = "Свободно " + formatBytes(diskFree);
-    $("#uptimeValue").textContent = formatDuration(stats.uptime);
+    setText("#diskDetail", "Свободно " + formatBytes(diskFree));
+    setText("#uptimeValue", formatDuration(stats.uptime));
     const monitors = Array.isArray(data.monitors) ? data.monitors.length : 0;
-    $("#monitorDetail").textContent = monitors ? monitors + " " + plural(monitors, "монитор", "монитора", "мониторов") : "Дисплеи не обнаружены";
-    $("#lastUpdate").textContent = "Обновлено " + new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setText("#monitorDetail", monitors ? monitors + " " + plural(monitors, "монитор", "монитора", "мониторов") : "Дисплеи не обнаружены");
+    setText("#lastUpdate", "Обновлено " + new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
     renderMedia(data.media || {});
     renderActivity(data.activity || []);
     if (data.volume) renderVolume(data.volume);
@@ -346,14 +456,17 @@
 
   function renderMedia(media) {
     const available = Boolean(media && media.available);
-    $("#mediaTitle").textContent = available ? (media.title || media.detail || "Медиа запущено") : "Ничего не воспроизводится";
-    $("#mediaArtist").textContent = available ? [media.artist, media.app].filter(Boolean).join(" · ") || "Активный медиаплеер" : "Запустите музыку на компьютере";
-    $("#mediaSource").textContent = available ? (media.app || "SMTC") : "Нет сигнала";
+    setText("#mediaTitle", available ? (media.title || media.detail || "Медиа запущено") : "Ничего не воспроизводится");
+    setText("#mediaArtist", available ? [media.artist, media.app].filter(Boolean).join(" · ") || "Активный медиаплеер" : "Запустите музыку на компьютере");
+    setText("#mediaSource", available ? (media.app || "SMTC") : "Нет сигнала");
     const play = $("[data-media='play_pause']");
     if (play) setIcon(play, media && media.playing === false ? "play" : "pause");
   }
 
   function renderActivity(items) {
+    const signature = JSON.stringify(items.slice(0, 10));
+    if (signature === state.activitySignature) return;
+    state.activitySignature = signature;
     const list = $("#activityList");
     list.textContent = "";
     if (!items.length) {
@@ -389,6 +502,327 @@
     $("#volumeHint").textContent = volume.muted ? "Звук сейчас выключен" : "Изменения применяются на компьютере сразу.";
   }
 
+  const routineActions = {
+    open_app: { label: "Открыть приложение", placeholder: "Например: Telegram", value: true },
+    open_url: { label: "Открыть сайт", placeholder: "https://youtube.com", value: true },
+    volume: { label: "Громкость (%)", placeholder: "45", value: true, inputMode: "numeric" },
+    media_playpause: { label: "Музыка: пуск / пауза", value: false },
+    media_next: { label: "Следующий трек", value: false },
+    media_prev: { label: "Предыдущий трек", value: false },
+    media_stop: { label: "Остановить музыку", value: false },
+    minimize_all: { label: "Свернуть все окна", value: false },
+    screenshot: { label: "Сделать скриншот", value: false },
+    lock: { label: "Заблокировать компьютер", value: false },
+    key: { label: "Нажать клавиши", placeholder: "ctrl+c", value: true },
+    wait: { label: "Подождать, секунд", placeholder: "1", value: true, inputMode: "decimal" },
+    clipboard: { label: "Текст в буфер обмена", placeholder: "Текст для ПК", value: true }
+  };
+
+  function routineStepLabel(step) {
+    const meta = routineActions[step.action];
+    if (!meta) return step.action || "Действие";
+    return meta.value && step.value ? meta.label + ": " + step.value : meta.label;
+  }
+
+  function syncRoutineStep(row) {
+    const action = $(".routine-step-action", row).value;
+    const meta = routineActions[action] || { value: false };
+    const input = $(".routine-step-value", row);
+    input.disabled = !meta.value;
+    input.placeholder = meta.placeholder || "Не требует значения";
+    input.inputMode = meta.inputMode || "text";
+    if (!meta.value) input.value = "";
+  }
+
+  function addRoutineStep(step) {
+    const container = $("#routineSteps");
+    if (!container) return;
+    const row = document.createElement("div");
+    row.className = "routine-step";
+    const select = document.createElement("select");
+    select.className = "routine-step-action";
+    select.setAttribute("aria-label", "Действие сценария");
+    Object.keys(routineActions).forEach((action) => {
+      const option = document.createElement("option");
+      option.value = action;
+      option.textContent = routineActions[action].label;
+      select.appendChild(option);
+    });
+    select.value = step && routineActions[step.action] ? step.action : "open_app";
+    const input = document.createElement("input");
+    input.className = "routine-step-value";
+    input.type = "text";
+    input.maxLength = 10000;
+    input.setAttribute("aria-label", "Значение шага");
+    input.value = step && step.value ? String(step.value) : "";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "icon-button";
+    remove.setAttribute("aria-label", "Удалить шаг");
+    remove.appendChild(icon("close"));
+    select.addEventListener("change", () => syncRoutineStep(row));
+    remove.addEventListener("click", () => {
+      row.remove();
+      if (!$(".routine-step", container)) addRoutineStep();
+    });
+    row.appendChild(select);
+    row.appendChild(input);
+    row.appendChild(remove);
+    container.appendChild(row);
+    syncRoutineStep(row);
+  }
+
+  function resetRoutineBuilder(routine) {
+    state.routineEditingId = routine ? routine.id : "";
+    $("#routineBuilderTitle").textContent = routine ? "Редактирование сценария" : "Новый сценарий";
+    $("#routineName").value = routine ? routine.name : "";
+    const container = $("#routineSteps");
+    container.textContent = "";
+    if (routine && Array.isArray(routine.steps) && routine.steps.length) {
+      routine.steps.forEach((step) => addRoutineStep(step));
+    } else {
+      addRoutineStep();
+    }
+  }
+
+  function renderRoutines() {
+    const list = $("#routineList");
+    if (!list) return;
+    $("#routineCount").textContent = String(state.routines.length);
+    list.textContent = "";
+    if (!state.routines.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-state";
+      empty.textContent = "Сценариев пока нет. Соберите первый слева.";
+      list.appendChild(empty);
+      return;
+    }
+    state.routines.forEach((routine) => {
+      const card = document.createElement("div");
+      card.className = "routine-card";
+      const head = document.createElement("div");
+      head.className = "routine-card-head";
+      const title = document.createElement("strong");
+      title.textContent = routine.name || "Сценарий";
+      const actions = document.createElement("div");
+      actions.className = "routine-card-actions";
+      const addButton = (iconName, label, handler) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "icon-button";
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        button.appendChild(icon(iconName));
+        button.addEventListener("click", handler);
+        actions.appendChild(button);
+        return button;
+      };
+      const runButton = addButton("play", "Запустить сценарий", () => runRoutine(routine.id, runButton));
+      addButton("sliders", "Изменить сценарий", () => {
+        resetRoutineBuilder(routine);
+        $("#routineName").focus();
+      });
+      addButton("trash", "Удалить сценарий", () => deleteRoutine(routine));
+      head.appendChild(title);
+      head.appendChild(actions);
+      card.appendChild(head);
+      const preview = document.createElement("div");
+      preview.className = "routine-preview";
+      (routine.steps || []).forEach((step) => {
+        const chip = document.createElement("span");
+        chip.textContent = routineStepLabel(step);
+        preview.appendChild(chip);
+      });
+      card.appendChild(preview);
+      list.appendChild(card);
+    });
+  }
+
+  async function loadRoutines() {
+    try {
+      const result = await api("/api/routines");
+      state.routines = Array.isArray(result.routines) ? result.routines : [];
+      renderRoutines();
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function saveRoutine() {
+    const name = $("#routineName").value.trim();
+    const steps = $$(".routine-step", $("#routineSteps")).map((row) => ({
+      action: $(".routine-step-action", row).value,
+      value: $(".routine-step-value", row).value.trim()
+    }));
+    if (!name) { toast("Укажите название сценария", "error"); $("#routineName").focus(); return; }
+    if (!steps.length) { toast("Добавьте хотя бы один шаг", "error"); return; }
+    const button = $("#routineSave");
+    button.disabled = true;
+    try {
+      const result = await post("/api/routines", { id: state.routineEditingId, name: name, steps: steps });
+      toast(result.detail || "Сценарий сохранён");
+      resetRoutineBuilder();
+      await loadRoutines();
+    } catch (error) {
+      toast(formatError(error), "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function deleteRoutine(routine) {
+    const accepted = await askConfirmation("Удалить сценарий?", "Сценарий «" + routine.name + "» будет удалён с компьютера.", "Удалить");
+    if (!accepted) return;
+    try {
+      await api("/api/routines?id=" + encodeURIComponent(routine.id), { method: "DELETE" });
+      if (state.routineEditingId === routine.id) resetRoutineBuilder();
+      toast("Сценарий удалён");
+      await loadRoutines();
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function runRoutine(id, button) {
+    if (button) button.disabled = true;
+    try {
+      const result = await post("/api/routines/run", { id: id });
+      toast(result.detail || "Сценарий выполнен");
+      refreshDashboard(true);
+    } catch (error) {
+      toast(formatError(error), "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function renderMemory() {
+    const list = $("#memoryList");
+    if (!list) return;
+    $("#memoryCount").textContent = String(state.memoryNotes.length);
+    list.textContent = "";
+    if (!state.memoryNotes.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-state";
+      empty.textContent = "Память пока пуста";
+      list.appendChild(empty);
+      return;
+    }
+    state.memoryNotes.forEach((note) => {
+      const row = document.createElement("div");
+      row.className = "memory-row";
+      const text = document.createElement("span");
+      text.textContent = note.text || "";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-button";
+      remove.title = "Удалить из памяти";
+      remove.setAttribute("aria-label", "Удалить из памяти");
+      remove.appendChild(icon("trash"));
+      remove.addEventListener("click", () => deleteMemory(note.id));
+      row.appendChild(text);
+      row.appendChild(remove);
+      list.appendChild(row);
+    });
+  }
+
+  async function loadMemory() {
+    try {
+      const result = await api("/api/memory");
+      state.memoryNotes = Array.isArray(result.notes) ? result.notes : [];
+      renderMemory();
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function addMemory(event) {
+    event.preventDefault();
+    const input = $("#memoryInput");
+    const text = input.value.trim();
+    if (!text) { toast("Напишите, что запомнить", "error"); input.focus(); return; }
+    try {
+      const result = await post("/api/memory", { text: text });
+      input.value = "";
+      toast(result.detail || "Заметка сохранена");
+      await loadMemory();
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function deleteMemory(id) {
+    try {
+      await api("/api/memory?id=" + encodeURIComponent(id), { method: "DELETE" });
+      toast("Заметка удалена");
+      await loadMemory();
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function getClipboard() {
+    try {
+      const result = await api("/api/clipboard");
+      $("#clipboardText").value = result.text || "";
+      toast(result.text ? "Текст получен с ПК" : "Буфер обмена ПК пуст");
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function sendClipboard() {
+    const text = $("#clipboardText").value;
+    if (!text.trim()) { toast("Введите текст для отправки на ПК", "error"); return; }
+    try {
+      await post("/api/clipboard", { text: text });
+      toast("Текст отправлен в буфер обмена ПК");
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function copyClipboardToBrowser() {
+    const text = $("#clipboardText").value;
+    if (!text) { toast("Сначала введите или получите текст", "error"); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Текст скопирован в буфер обмена браузера");
+    } catch (_) {
+      $("#clipboardText").select();
+      toast("Выделите текст и скопируйте его сочетанием клавиш", "error");
+    }
+  }
+
+  function appVolumeName() {
+    const input = $("#appVolumeName");
+    const name = input ? input.value.trim() : "";
+    if (!name) { toast("Укажите название приложения", "error"); if (input) input.focus(); }
+    return name;
+  }
+
+  async function applyAppVolume() {
+    const app = appVolumeName();
+    if (!app) return;
+    try {
+      const result = await post("/api/volume", { app: app, level: Number($("#appVolumeSlider").value) });
+      toast(result.detail || "Громкость приложения изменена");
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
+  async function muteApp() {
+    const app = appVolumeName();
+    if (!app) return;
+    try {
+      const result = await post("/api/volume", { app: app, mute: true });
+      toast(result.detail || "Приложение выключено без звука");
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
+  }
+
   function askConfirmation(title, text, acceptText) {
     return new Promise((resolve) => {
       state.confirmResolve = resolve;
@@ -419,14 +853,50 @@
       const accepted = await askConfirmation(question[0], question[1], question[2]);
       if (!accepted) return false;
     }
+    const lockable = !["click", "rightclick", "doubleclick", "middleclick"].includes(action);
+    const controls = lockable ? $$("[data-action]").filter((button) => button.dataset.action === action) : [];
+    controls.forEach((button) => { button.disabled = true; button.classList.add("busy"); });
     try {
       const result = await post("/api/action", { action: action });
       toast(successText || result.detail || "Команда выполнена");
+      if (action === "screenshot" && result.file) await showScreenshot(result.file);
       refreshDashboard(true);
       return true;
     } catch (error) {
       toast(formatError(error), "error");
       return false;
+    } finally {
+      controls.forEach((button) => { button.disabled = false; button.classList.remove("busy"); });
+    }
+  }
+
+  async function showScreenshot(name) {
+    const dialog = $("#screenshotDialog");
+    const image = $("#screenshotImage");
+    const meta = $("#screenshotMeta");
+    const download = $("#screenshotDownload");
+    meta.textContent = "Загружаю " + name + "…";
+    try {
+      const response = await rawRequest("/api/download?name=" + encodeURIComponent(name), 60000);
+      const blob = await response.blob();
+      if (state.screenshotObjectUrl) URL.revokeObjectURL(state.screenshotObjectUrl);
+      state.screenshotObjectUrl = URL.createObjectURL(blob);
+      image.src = state.screenshotObjectUrl;
+      download.href = state.screenshotObjectUrl;
+      download.download = name;
+      meta.textContent = name + " · " + formatBytes(blob.size);
+      if (!dialog.open) dialog.showModal();
+    } catch (error) {
+      toast("Скриншот сохранён на ПК, но не загрузился в браузер: " + formatError(error), "error");
+    }
+  }
+
+  function closeScreenshot() {
+    const dialog = $("#screenshotDialog");
+    if (dialog.open) dialog.close();
+    if (state.screenshotObjectUrl) {
+      URL.revokeObjectURL(state.screenshotObjectUrl);
+      state.screenshotObjectUrl = "";
     }
   }
 
@@ -464,33 +934,62 @@
 
   async function captureScreen() {
     window.clearTimeout(state.screenTimer);
-    if (state.view !== "screen" || !state.screenLive || !state.token) return;
+    if (state.view !== "screen" || !state.screenLive || !state.token || document.hidden) return;
     if (!state.screenBusy) {
       state.screenBusy = true;
+      const started = performance.now();
       try {
-        const response = await rawRequest("/api/screen?quality=62&max_width=1440");
+        const mode = state.screenQualityMode;
+        let quality;
+        let baseWidth;
+        if (mode === "eco") {
+          quality = 38; baseWidth = 900; state.screenDelay = 1700;
+        } else if (mode === "balanced") {
+          quality = 52; baseWidth = 1200; state.screenDelay = 1100;
+        } else if (state.screenDelay <= 1000) {
+          quality = 58; baseWidth = 1280;
+        } else if (state.screenDelay <= 1600) {
+          quality = 48; baseWidth = 1050;
+        } else {
+          quality = 40; baseWidth = 900;
+        }
+        const viewportWidth = Math.max(640, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 2)));
+        const maxWidth = Math.max(640, Math.min(baseWidth, viewportWidth));
+        const response = await rawRequest("/api/screen?quality=" + quality + "&max_width=" + maxWidth, 20000);
         const blob = await response.blob();
         if (state.screenObjectUrl) URL.revokeObjectURL(state.screenObjectUrl);
         state.screenObjectUrl = URL.createObjectURL(blob);
         $("#screenImage").src = state.screenObjectUrl;
         $("#screenFrame").classList.add("has-image");
-        $("#screenStatus").textContent = "Кадр обновлён " + new Date().toLocaleTimeString("ru-RU");
+        const elapsed = performance.now() - started;
+        if (mode === "auto") state.screenDelay = elapsed < 500 ? 900 : elapsed < 1100 ? 1300 : 2100;
+        $("#screenStatus").textContent = "Кадр обновлён " + new Date().toLocaleTimeString("ru-RU") + " · " + Math.round(elapsed) + " мс · " + formatBytes(blob.size);
       } catch (error) {
         $("#screenStatus").textContent = formatError(error);
+        state.screenDelay = Math.min(5000, Math.max(1300, state.screenDelay + 700));
       } finally {
         state.screenBusy = false;
       }
     }
-    if (state.view === "screen" && state.screenLive) state.screenTimer = window.setTimeout(captureScreen, 1100);
+    if (state.view === "screen" && state.screenLive && !document.hidden) state.screenTimer = window.setTimeout(captureScreen, state.screenDelay);
+  }
+
+  function updatePreviewToggle() {
+    const button = $("#controlPreviewToggle");
+    if (!button) return;
+    button.classList.toggle("active", state.controlPreviewLive);
+    button.lastChild.textContent = state.controlPreviewLive ? " В эфире" : " Поток выключен";
   }
 
   async function captureControlPreview() {
     window.clearTimeout(state.screenTimer);
-    if (state.view !== "control" || !state.token) return;
+    if (state.view !== "control" || !state.token || !state.controlPreviewLive || document.hidden) return;
     if (!state.controlPreviewBusy) {
       state.controlPreviewBusy = true;
       try {
-        const response = await rawRequest("/api/screen?quality=45&max_width=900");
+        const viewportWidth = Math.max(560, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 2)));
+        const maxWidth = Math.max(560, Math.min(720, viewportWidth));
+        const response = await rawRequest("/api/screen?quality=40&max_width=" + maxWidth, 15000);
         const blob = await response.blob();
         if (state.controlPreviewObjectUrl) URL.revokeObjectURL(state.controlPreviewObjectUrl);
         state.controlPreviewObjectUrl = URL.createObjectURL(blob);
@@ -499,7 +998,7 @@
       } catch (_) { /* quick preview is optional */ }
       finally { state.controlPreviewBusy = false; }
     }
-    if (state.view === "control") state.screenTimer = window.setTimeout(captureControlPreview, 2800);
+    if (state.view === "control" && state.controlPreviewLive && !document.hidden) state.screenTimer = window.setTimeout(captureControlPreview, 3200);
   }
 
   async function clickPreview(event) {
@@ -645,7 +1144,7 @@
   async function downloadFile(name) {
     try {
       toast("Получаю файл с компьютера…");
-      const response = await rawRequest("/api/download?name=" + encodeURIComponent(name));
+      const response = await rawRequest("/api/download?name=" + encodeURIComponent(name), 120000);
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -733,6 +1232,52 @@
     }
   }
 
+  async function loadBrightness() {
+    const slider = $("#brightnessSlider");
+    const value = $("#brightnessValue");
+    const hint = $("#brightnessHint");
+    if (!slider || !value || !hint) return;
+    try {
+      const result = await api("/api/brightness");
+      const supported = (Array.isArray(result.monitors) ? result.monitors : []).filter((item) => item && item.supported);
+      if (!supported.length) {
+        slider.disabled = true;
+        value.textContent = "—";
+        hint.textContent = result.detail || "Этот монитор не поддерживает управление яркостью.";
+        return;
+      }
+      const level = Number(result.brightness);
+      slider.disabled = false;
+      if (Number.isFinite(level)) {
+        slider.value = String(Math.max(0, Math.min(100, Math.round(level))));
+        value.textContent = Math.round(level) + "%";
+      }
+      const names = supported.map((item) => "монитор " + item.index).join(", ");
+      hint.textContent = "Управляется: " + names + ". Изменения применяются сразу.";
+    } catch (error) {
+      slider.disabled = true;
+      value.textContent = "—";
+      hint.textContent = formatError(error);
+    }
+  }
+
+  async function changeBrightness(level) {
+    const slider = $("#brightnessSlider");
+    const value = $("#brightnessValue");
+    const hint = $("#brightnessHint");
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(level) || 0)));
+    if (slider) slider.value = String(clamped);
+    if (value) value.textContent = clamped + "%";
+    try {
+      const result = await post("/api/brightness", { level: clamped });
+      if (hint) hint.textContent = result.detail || "Яркость изменена";
+      toast(result.detail || "Яркость изменена");
+    } catch (error) {
+      toast(formatError(error), "error");
+      loadBrightness();
+    }
+  }
+
   function renderApps(apps) {
     const grid = $("#appGrid");
     grid.textContent = "";
@@ -772,6 +1317,9 @@
   }
 
   function renderWindows(windows) {
+    const signature = JSON.stringify((windows || []).slice(0, 16).map((win) => [win.hwnd, win.title, win.process, win.minimized, win.maximized, win.topmost, win.foreground]));
+    if (signature === state.windowsSignature) return;
+    state.windowsSignature = signature;
     const list = $("#windowList");
     list.textContent = "";
     const visible = windows.slice(0, 16);
@@ -787,26 +1335,47 @@
       row.className = "window-row";
       row.appendChild(icon("window"));
       const info = document.createElement("div");
+      info.className = "window-info";
       const title = document.createElement("strong");
       title.textContent = win.title || "Без названия";
       const process = document.createElement("small");
       process.textContent = win.process || "";
       info.appendChild(title);
       info.appendChild(process);
-      const focus = document.createElement("button");
-      focus.type = "button";
-      focus.className = "secondary-button";
-      focus.textContent = "Открыть";
-      focus.addEventListener("click", () => windowCommand("focus", win.title));
-      const close = document.createElement("button");
-      close.type = "button";
-      close.className = "icon-button";
-      close.setAttribute("aria-label", "Закрыть окно");
-      close.appendChild(icon("close"));
-      close.addEventListener("click", () => closeWindow(win.title));
       row.appendChild(info);
-      row.appendChild(focus);
-      row.appendChild(close);
+      const actions = document.createElement("div");
+      actions.className = "window-actions";
+      const addAction = (name, label, handler, disabled) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "icon-button";
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        button.appendChild(icon(name));
+        button.disabled = Boolean(disabled);
+        button.addEventListener("click", handler);
+        actions.appendChild(button);
+      };
+      addAction("arrow", "Переключиться на окно", () => windowCommand("focus", win.title));
+      addAction("minimize", "Свернуть окно", () => windowCommand("minimize", win.title), win.minimized);
+      addAction("maximize", win.maximized ? "Восстановить окно" : "Развернуть окно", () => windowCommand(win.maximized ? "restore" : "maximize", win.title));
+      addAction("close", "Закрыть окно", () => closeWindow(win.title));
+      row.appendChild(actions);
+      const tools = document.createElement("div");
+      tools.className = "window-tools";
+      const addTool = (label, handler, active) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary-button compact-button" + (active ? " active" : "");
+        button.textContent = label;
+        button.addEventListener("click", handler);
+        tools.appendChild(button);
+      };
+      addTool("Слева", () => moveWindow(win.title, "current", "left_half"));
+      addTool("Справа", () => moveWindow(win.title, "current", "right_half"));
+      addTool("Монитор →", () => moveWindow(win.title, "next", "normal"));
+      addTool(win.topmost ? "Снять поверх" : "Поверх окон", () => windowCommand(win.topmost ? "not_topmost" : "topmost", win.title), win.topmost);
+      row.appendChild(tools);
       list.appendChild(row);
     });
   }
@@ -815,12 +1384,25 @@
     try {
       const result = await post("/api/windows/action", { action: action, title: title });
       toast(result.detail || "Готово");
+      state.windowsSignature = "";
+      window.setTimeout(loadSystem, 350);
     } catch (error) { toast(formatError(error), "error"); }
   }
 
   async function closeWindow(title) {
     const accepted = await askConfirmation("Закрыть окно?", "Окно «" + title + "» может запросить сохранение несохранённых данных.", "Закрыть окно");
     if (accepted) windowCommand("close", title);
+  }
+
+  async function moveWindow(title, monitor, mode) {
+    try {
+      const result = await post("/api/windows/move", { title: title, monitor: monitor, mode: mode });
+      toast(result.detail || "Окно перемещено");
+      state.windowsSignature = "";
+      window.setTimeout(loadSystem, 350);
+    } catch (error) {
+      toast(formatError(error), "error");
+    }
   }
 
   async function loadRemote(showError) {
@@ -895,7 +1477,7 @@
   }
 
   async function executeCommand(text) {
-    const parts = String(text || "").split(/\s+(?:и\s+потом|и\s+затем|потом|затем)\s+|\s*;\s*|\s+и\s+/i).map((part) => part.trim()).filter(Boolean);
+    const parts = String(text || "").split(/\s+(?:и\s+потом|и\s+затем|потом|затем)\s+|\s*;\s*|\s+и\s+(?=(?:открой|запусти|включи|выключи|сделай|поставь|переключи|найди|напиши|введи|сверни|перенеси|покажи|запомни|скажи|убавь|прибавь)\b)/i).map((part) => part.trim()).filter(Boolean);
     if (!parts.length) return;
     for (const part of parts) await executeSingleCommand(part);
   }
@@ -941,6 +1523,32 @@
       toast("ЦП " + Math.round(Number(stats.cpu_percent) || 0) + "%, память " + Math.round(Number(stats.mem_percent) || 0) + "%, аптайм " + formatDuration(stats.uptime));
       return;
     }
+    const routineMatch = command.match(/^(?:запусти|выполни)\s+(?:сценарий|рутину)\s+(.+)$/);
+    if (routineMatch) {
+      const wanted = routineMatch[1].trim();
+      try {
+        const result = await post("/api/routines/run", { name: wanted });
+        toast(result.detail || "Сценарий выполнен");
+        refreshDashboard(true);
+      } catch (error) { toast(formatError(error), "error"); }
+      return;
+    }
+    const memoryMatch = command.match(/^запомни(?:,?\s+что)?\s+(.+)$/);
+    if (memoryMatch) {
+      try {
+        const result = await post("/api/memory", { text: memoryMatch[1].trim() });
+        toast(result.detail || "Запомнил");
+      } catch (error) { toast(formatError(error), "error"); }
+      return;
+    }
+    if (/^(?:что ты помнишь|покажи память|список памяти)$/.test(command)) {
+      try {
+        const result = await api("/api/memory");
+        const notes = Array.isArray(result.notes) ? result.notes : [];
+        toast(notes.length ? "Помню: " + notes.slice(0, 5).map((note) => note.text).join(" · ") : "Память пока пуста");
+      } catch (error) { toast(formatError(error), "error"); }
+      return;
+    }
     const openMatch = command.match(/^(?:джарвис[ ,]+)?(?:открой|запусти)\s+(.+)$/);
     if (openMatch) {
       const target = openMatch[1].trim();
@@ -962,6 +1570,20 @@
     if (/скриншот/.test(command)) { performAction("screenshot"); return; }
     if (/сверни.*(?:окн|все)/.test(command)) { performAction("show_desktop"); return; }
     if (/отмен.*(?:выключ|перезагруз)/.test(command)) { performAction("cancel_shutdown"); return; }
+    if (/^(?:скопируй|получи|возьми).*(?:буфер|с пк|с компьютера)/.test(command)) { await getClipboard(); return; }
+    const levelMatch = command.match(/(?:громкость|звук)\s+(?:на\s+)?(\d{1,3})\s*(?:%|процент(?:а|ов)?)?$/);
+    if (levelMatch) { await changeVolume(Math.max(0, Math.min(100, Number(levelMatch[1])))); return; }
+    const brightnessMatch = command.match(/(?:яркость|свет)\s+(?:на\s+)?(\d{1,3})\s*(?:%|процент(?:а|ов)?)?$/);
+    if (brightnessMatch) { await changeBrightness(Math.max(0, Math.min(100, Number(brightnessMatch[1])))); return; }
+    if (/ярче|поприбавь свет/.test(command)) { await changeBrightness(Math.min(100, Number($("#brightnessSlider").value) + 10)); return; }
+    if (/темнее|потемнее|убавь свет/.test(command)) { await changeBrightness(Math.max(0, Number($("#brightnessSlider").value) - 10)); return; }
+    if (/включи.*(?:музык|яндекс музык)/.test(command)) {
+      try {
+        const result = await post("/api/open", { app: "yandex_music_play", query: "" });
+        toast(result.detail || "Музыка включена");
+      } catch (error) { toast(formatError(error), "error"); }
+      return;
+    }
     if (/выключи (?:звук|музыку)/.test(command)) { await setMute(true); return; }
     if (/включи звук/.test(command)) { await setMute(false); return; }
     if (/громче/.test(command)) { await changeVolume(Math.min(100, Number($("#volumeSlider").value) + 10)); return; }
@@ -984,6 +1606,19 @@
     } catch (error) { toast(formatError(error), "error"); }
   }
 
+  function chooseVoiceTranscript(results) {
+    const action = /(?:открой|запусти|включи|выключи|сделай|поставь|переключи|найди|напиши|введи|сверни|заблокируй|скриншот|громче|тише|ярче|темнее|яркость|запомни|сценарий|монитор)/i;
+    let best = results[0] ? results[0].transcript : "";
+    let score = -1;
+    for (let index = 0; index < results.length; index += 1) {
+      const candidate = results[index] && results[index].transcript ? results[index].transcript.trim() : "";
+      if (!candidate) continue;
+      const value = (action.test(candidate) ? 4 : 0) + (/джарвис|jarvis|гемини/i.test(candidate) ? 1 : 0) + Math.min(candidate.length, 80) / 100 - index * 0.05;
+      if (value > score) { score = value; best = candidate; }
+    }
+    return best;
+  }
+
   function startVoice() {
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Recognition) { toast("Голосовой ввод не поддерживается этим браузером", "error"); return; }
@@ -995,12 +1630,12 @@
     state.recognition = recognition;
     recognition.lang = "ru-RU";
     recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
+    recognition.maxAlternatives = 5;
     const button = $("#voiceButton");
     button.classList.add("listening");
     toast("Слушаю…");
     recognition.addEventListener("result", (event) => {
-      const phrase = event.results[0][0].transcript;
+      const phrase = chooseVoiceTranscript(event.results[0]);
       $("#commandInput").value = phrase;
       executeCommand(phrase);
     });
@@ -1031,7 +1666,7 @@
     $("#logoutButton").addEventListener("click", logout);
     $("#menuButton").addEventListener("click", openSidebar);
     $("#sidebarScrim").addEventListener("click", closeSidebar);
-    $$(".nav-item").forEach((item) => item.addEventListener("click", () => switchView(item.dataset.view)));
+    $$(".nav-item, .dock-item").forEach((item) => item.addEventListener("click", () => switchView(item.dataset.view)));
     $("#profileButton").addEventListener("click", () => switchView("settings"));
     $("#commandForm").addEventListener("submit", (event) => {
       event.preventDefault();
@@ -1050,6 +1685,17 @@
     $("#refreshActivity").addEventListener("click", () => refreshDashboard(false));
     $("#screenImage").addEventListener("click", clickPreview);
     $("#controlPreviewImage").addEventListener("click", clickPreview);
+    $("#controlPreviewToggle").addEventListener("click", () => {
+      state.controlPreviewLive = !state.controlPreviewLive;
+      updatePreviewToggle();
+      if (state.controlPreviewLive) captureControlPreview();
+      else window.clearTimeout(state.screenTimer);
+    });
+    $("#screenQuality").addEventListener("change", (event) => {
+      state.screenQualityMode = event.target.value;
+      state.screenDelay = state.screenQualityMode === "eco" ? 1700 : state.screenQualityMode === "balanced" ? 1100 : 900;
+      if (state.view === "screen" && state.screenLive) captureScreen();
+    });
     $("#screenLiveToggle").addEventListener("click", () => {
       state.screenLive = !state.screenLive;
       $("#screenLiveToggle").classList.toggle("active", state.screenLive);
@@ -1064,84 +1710,64 @@
     installTouchpad();
     $("#typeForm").addEventListener("submit", sendText);
     $$("[data-key]").forEach((button) => button.addEventListener("click", () => sendKey(button.dataset.key)));
+    $("#clipboardGet").addEventListener("click", getClipboard);
+    $("#clipboardSend").addEventListener("click", sendClipboard);
+    $("#clipboardCopy").addEventListener("click", copyClipboardToBrowser);
     $("#fileInput").addEventListener("change", (event) => uploadFiles(Array.from(event.target.files || [])));
     $("#refreshFiles").addEventListener("click", loadFiles);
     $("#refreshSystem").addEventListener("click", loadSystem);
     $("#volumeSlider").addEventListener("input", (event) => { $("#volumeValue").textContent = event.target.value + "%"; });
     $("#volumeSlider").addEventListener("change", (event) => changeVolume(event.target.value));
     $("#muteButton").addEventListener("click", toggleMute);
+    $("#appVolumeSlider").addEventListener("input", (event) => { $("#appVolumeValue").textContent = event.target.value + "%"; });
+    $("#appVolumeApply").addEventListener("click", applyAppVolume);
+    $("#appMuteButton").addEventListener("click", muteApp);
+    $("#brightnessSlider").addEventListener("input", (event) => { $("#brightnessValue").textContent = event.target.value + "%"; });
+    $("#brightnessSlider").addEventListener("change", (event) => changeBrightness(event.target.value));
+    $("#routineNew").addEventListener("click", () => { resetRoutineBuilder(); $("#routineName").focus(); });
+    $("#routineCancel").addEventListener("click", () => resetRoutineBuilder());
+    $("#addRoutineStep").addEventListener("click", () => addRoutineStep());
+    $("#routineSave").addEventListener("click", saveRoutine);
+    $("#memoryForm").addEventListener("submit", addMemory);
+    $("#accentA").addEventListener("input", () => applyPalette($("#accentA").value, $("#accentB").value, true));
+    $("#accentB").addEventListener("input", () => applyPalette($("#accentA").value, $("#accentB").value, true));
+    $$("#palettePresets .palette-dot").forEach((button) => button.addEventListener("click", () => applyPalette(button.dataset.accent, button.dataset.accent2, true)));
+    $("#paletteReset").addEventListener("click", () => applyPalette("#5de7ff", "#9875ff", true));
     $("#remoteStart").addEventListener("click", startRemote);
     $("#remoteStop").addEventListener("click", stopRemote);
     $("#copyRemoteUrl").addEventListener("click", copyRemote);
     $("#confirmCancel").addEventListener("click", () => resolveConfirmation(false));
     $("#confirmAccept").addEventListener("click", () => resolveConfirmation(true));
     $("#confirmDialog").addEventListener("cancel", (event) => { event.preventDefault(); resolveConfirmation(false); });
+    $("#screenshotClose").addEventListener("click", closeScreenshot);
+    $("#screenshotDialog").addEventListener("cancel", (event) => { event.preventDefault(); closeScreenshot(); });
+    $("#screenshotDialog").addEventListener("click", (event) => { if (event.target === event.currentTarget) closeScreenshot(); });
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && state.token && state.view === "screen" && state.screenLive) captureScreen();
-      if (!document.hidden && state.token && state.view === "control") captureControlPreview();
+      if (document.hidden) {
+        window.clearTimeout(state.dashboardTimer);
+        window.clearTimeout(state.screenTimer);
+        return;
+      }
+      if (!state.token) return;
+      refreshDashboard(true);
+      if (state.view === "screen" && state.screenLive) captureScreen();
+      if (state.view === "control" && state.controlPreviewLive) captureControlPreview();
     });
   }
 
   function startAtmosphere() {
+    // The background is rendered by CSS gradients. The old animated canvas
+    // redrew three radial gradients and dozens of particles every frame,
+    // which noticeably slowed phones and added input lag.
     const canvas = $("#atmosphere");
-    const context = canvas.getContext("2d", { alpha: true });
-    if (!context) return;
-    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const particles = [];
-    let width = 0;
-    let height = 0;
-    let pixelRatio = 1;
-    function resize() {
-      pixelRatio = Math.min(window.devicePixelRatio || 1, 1.6);
-      width = window.innerWidth;
-      height = window.innerHeight;
-      canvas.width = Math.round(width * pixelRatio);
-      canvas.height = Math.round(height * pixelRatio);
-      context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-      if (!particles.length) {
-        for (let i = 0; i < 38; i += 1) {
-          particles.push({ x: Math.random() * width, y: Math.random() * height, r: Math.random() * 1.2 + 0.3, vx: (Math.random() - 0.5) * 0.08, vy: (Math.random() - 0.5) * 0.08, a: Math.random() * 0.3 + 0.08 });
-        }
-      }
-    }
-    function draw(time) {
-      context.clearRect(0, 0, width, height);
-      const t = (time || 0) / 1000;
-      const blob = (x, y, radius, color) => {
-        const gradient = context.createRadialGradient(x, y, 0, x, y, radius);
-        gradient.addColorStop(0, color);
-        gradient.addColorStop(1, "rgba(0,0,0,0)");
-        context.fillStyle = gradient;
-        context.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-      };
-      blob(width * 0.17 + Math.sin(t * 0.09) * 45, height * 0.22, Math.max(width, height) * 0.42, "rgba(19,112,157,.11)");
-      blob(width * 0.85 + Math.cos(t * 0.07) * 55, height * 0.65, Math.max(width, height) * 0.48, "rgba(80,55,168,.09)");
-      blob(width * 0.5, height * 1.03, Math.max(width, height) * 0.35, "rgba(20,107,111,.07)");
-      context.fillStyle = "#9edff5";
-      particles.forEach((particle) => {
-        if (!reduced) {
-          particle.x += particle.vx;
-          particle.y += particle.vy;
-          if (particle.x < -5) particle.x = width + 5;
-          if (particle.x > width + 5) particle.x = -5;
-          if (particle.y < -5) particle.y = height + 5;
-          if (particle.y > height + 5) particle.y = -5;
-        }
-        context.globalAlpha = particle.a;
-        context.beginPath();
-        context.arc(particle.x, particle.y, particle.r, 0, Math.PI * 2);
-        context.fill();
-      });
-      context.globalAlpha = 1;
-      if (!reduced) requestAnimationFrame(draw);
-    }
-    resize();
-    window.addEventListener("resize", resize);
-    draw(0);
+    if (canvas) canvas.setAttribute("aria-hidden", "true");
   }
 
   function init() {
+    loadPalette();
     installEvents();
+    updatePreviewToggle();
+    resetRoutineBuilder();
     startAtmosphere();
     updateClock();
     if (state.token) enterApp();

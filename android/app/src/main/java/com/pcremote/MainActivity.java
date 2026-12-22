@@ -4497,7 +4497,7 @@ public class MainActivity extends Activity {
         String low = phrase.toLowerCase(Locale.ROOT);
         String[] hints = {"открой", "запусти", "включи", "выключи", "закрой", "перенеси", "покажи",
                 "найди", "напиши", "нажми", "сделай", "поставь", "громче", "тише", "пауза", "монитор",
-                "экран", "музык", "телеграм", "браузер", "сайт", "файл", "окно"};
+                "экран", "музык", "телеграм", "браузер", "сайт", "файл", "окно", "диалог"};
         for (String hint : hints) if (low.contains(hint)) score += 6;
         return score;
     }
@@ -4578,6 +4578,36 @@ public class MainActivity extends Activity {
         }
         phrase = VoiceCommands.repairRecognizedPhrase(phrase);
         wakeListening = false;
+        String commandLower = phrase.toLowerCase(Locale.ROOT);
+        if (commandLower.startsWith("запомни")) {
+            String fact = phrase.substring(Math.min(phrase.length(), 7)).replaceFirst("^[\\s,.:;!\\-—]+", "").trim();
+            fact = fact.replaceFirst("(?i)^(?:о том,?\\s+что|что)\\s+", "").trim();
+            if (!fact.isEmpty()) {
+                saveMemoryFromVoice(fact, fromVoice);
+                return;
+            }
+        }
+        if (commandLower.matches("(?:что ты помнишь|покажи память|список памяти)")) {
+            showMemoryFromVoice(fromVoice);
+            return;
+        }
+        if (commandLower.matches("(?:новый диалог|начни новый диалог|очисти (?:диалог|контекст|историю))")) {
+            clearAiHistory();
+            voiceOut("Начинаем новый диалог, сэр.", ui.text());
+            setJarvisState("Готов", ui.success());
+            if (fromVoice) speakReply("Начинаем новый диалог, сэр.");
+            return;
+        }
+        java.util.regex.Matcher routineMatcher = java.util.regex.Pattern
+                .compile("^(?:запусти|выполни)\\s+(?:сценарий|рутину)\\s+(.+)$", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(phrase);
+        if (routineMatcher.matches()) {
+            String routineName = routineMatcher.group(1).trim();
+            if (!routineName.isEmpty()) {
+                runRoutineFromVoice(routineName, fromVoice);
+                return;
+            }
+        }
         // Pending confirmation: "подтверждаю" / "отмена".
         if (pendingPlan != null) {
             if (Jarvis.isConfirm(phrase)) {
@@ -4622,6 +4652,100 @@ public class MainActivity extends Activity {
             return;
         }
         executeJarvisPlan(localPlan, fromVoice, text, false);
+    }
+
+    private void saveMemoryFromVoice(final String fact, final boolean fromVoice) {
+        voiceOut("Запоминаю…", ui.muted());
+        setJarvisState("Запоминаю…", ui.accent());
+        io.execute(() -> {
+            try {
+                callPost("/api/memory", new JSONObject().put("text", fact));
+                final String reply = "Запомнил, сэр: " + fact;
+                postUi(() -> {
+                    if (destroyed) return;
+                    addLog(true, reply);
+                    voiceOut(reply, ui.text());
+                    setJarvisState("Готов", ui.success());
+                    if (fromVoice) speakReply("Запомнил, сэр.");
+                });
+            } catch (Throwable e) {
+                final String msg = ApiClient.friendlyError(e);
+                postUi(() -> {
+                    if (destroyed) return;
+                    addLog(false, "Память: " + msg);
+                    voiceOut("Не удалось запомнить: " + msg, ui.danger());
+                    setJarvisState("Ошибка", ui.danger());
+                    if (fromVoice) speakReply("Не удалось сохранить заметку.");
+                });
+            }
+        });
+    }
+
+    private void showMemoryFromVoice(final boolean fromVoice) {
+        setJarvisState("Проверяю память…", ui.accent());
+        io.execute(() -> {
+            try {
+                JSONObject result = callGet("/api/memory");
+                JSONArray notes = result == null ? null : result.optJSONArray("notes");
+                StringBuilder shown = new StringBuilder();
+                StringBuilder spoken = new StringBuilder();
+                int count = notes == null ? 0 : notes.length();
+                for (int i = 0; i < count; i++) {
+                    JSONObject note = notes.optJSONObject(i);
+                    String text = note == null ? "" : note.optString("text", "").trim();
+                    if (text.isEmpty()) continue;
+                    if (shown.length() > 0) shown.append("\n");
+                    shown.append("• ").append(text);
+                    if (i < 3) {
+                        if (spoken.length() > 0) spoken.append(". ");
+                        spoken.append(text);
+                    }
+                }
+                final String reply = count == 0 ? "Память пока пуста, сэр." : "Вот что я помню:\n" + shown;
+                final String voiceReply = count == 0 ? "Память пока пуста, сэр." : "Я помню " + count + " заметок. " + spoken;
+                postUi(() -> {
+                    if (destroyed) return;
+                    voiceOut(reply, ui.text());
+                    setJarvisState("Готов", ui.success());
+                    if (fromVoice) speakReply(voiceReply);
+                });
+            } catch (Throwable e) {
+                final String msg = ApiClient.friendlyError(e);
+                postUi(() -> {
+                    if (destroyed) return;
+                    voiceOut("Не удалось прочитать память: " + msg, ui.danger());
+                    setJarvisState("Ошибка", ui.danger());
+                });
+            }
+        });
+    }
+
+    private void runRoutineFromVoice(final String name, final boolean fromVoice) {
+        voiceOut("Запускаю сценарий «" + name + "»…", ui.muted());
+        setJarvisState("Выполняю сценарий…", ui.accent());
+        io.execute(() -> {
+            try {
+                JSONObject result = callPost("/api/routines/run", new JSONObject().put("name", name));
+                final String reply = result == null ? "Сценарий выполнен" : result.optString("detail", "Сценарий выполнен");
+                postUi(() -> {
+                    if (destroyed) return;
+                    addLog(true, reply);
+                    updateActionStatus(true, reply);
+                    voiceOut(reply, ui.text());
+                    setJarvisState("Готов", ui.success());
+                    if (fromVoice) speakReply(reply);
+                });
+            } catch (Throwable e) {
+                final String msg = ApiClient.friendlyError(e);
+                postUi(() -> {
+                    if (destroyed) return;
+                    addLog(false, "Сценарий «" + name + "»: " + msg);
+                    voiceOut("Сценарий не выполнен: " + msg, ui.danger());
+                    setJarvisState("Ошибка", ui.danger());
+                    if (fromVoice) speakReply("Сценарий не выполнен.");
+                });
+            }
+        });
     }
 
     /** Runs the local planner and converts any unexpected failure into a spoken message. */
@@ -5178,12 +5302,28 @@ public class MainActivity extends Activity {
         try {
             io.execute(() -> {
                 try {
+                    String systemPrompt = AI_SYSTEM_PROMPT;
+                    try {
+                        JSONObject memory = callGet("/api/memory");
+                        JSONArray notes = memory == null ? null : memory.optJSONArray("notes");
+                        if (notes != null && notes.length() > 0) {
+                            StringBuilder memoryText = new StringBuilder();
+                            for (int i = 0; i < notes.length() && i < 50; i++) {
+                                JSONObject note = notes.optJSONObject(i);
+                                String text = note == null ? "" : note.optString("text", "").trim();
+                                if (!text.isEmpty()) memoryText.append("\n- ").append(text);
+                            }
+                            if (memoryText.length() > 0) {
+                                systemPrompt += "\n\nДолговременная память пользователя. Используй эти факты, когда они помогают ответить или выполнить просьбу, но не перечисляй их без вопроса:" + memoryText;
+                            }
+                        }
+                    } catch (Throwable ignored) { /* память не должна блокировать ИИ */ }
                     JSONObject body = new JSONObject();
                     body.put("model", model);
                     body.put("temperature", 0.3);
                     body.put("max_tokens", 800);
                     JSONArray messages = new JSONArray();
-                    messages.put(new JSONObject().put("role", "system").put("content", AI_SYSTEM_PROMPT));
+                    messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
                     for (String[] turn : historySnapshot) {
                         messages.put(new JSONObject().put("role", turn[0]).put("content", turn[1]));
                     }
@@ -5940,7 +6080,11 @@ public class MainActivity extends Activity {
                 + "• Приложения: «открой Telegram», «открой стим», «открой браузер», «включи Яндекс Музыку», «включи любую песню», «закрой Telegram», «открой сайт vk.com»\n"
                 + "• Окна и мониторы: «перенеси его на второй монитор», «перенеси Telegram на левый монитор», «выведи окно на другой монитор», «разверни окно», «сверни окно», «переключись на Telegram», «сверни все окна»\n"
                 + "• Составные команды: «открой Telegram, перенеси его на второй монитор, включи музыку, сделай звук потише»\n"
+                + "• Память: «запомни, что проект называется Atlas», «что ты помнишь»\n"
+                + "• Мои сценарии из браузера: «запусти сценарий Вечер»\n"
+                + "• Новый разговор: «новый диалог» — очищает контекст ИИ-беседы\n"
                 + "• Громкость и медиа: «громкость на 30 процентов», «тише на 10», «без звука», «пауза», «следующий трек», «звук в телеграме на 50 процентов»\n"
+                + "• Яркость монитора: «яркость на 60 процентов», «сделай ярче», «сделай темнее» (если монитор поддерживает DDC/CI)\n"
                 + "• Файлы: «открой папку загрузки», «найди файл отчёт», «создай папку Проекты в документах»\n"
                 + "• Питание: «заблокируй компьютер», «спящий режим», «перезагрузи компьютер», «выключи компьютер» — опасные действия требуют «подтверждаю»\n"
                 + "• Прочее: «сделай скриншот», «который час», «статус», «напиши привет мир», «нажми энтер», «клик»\n"

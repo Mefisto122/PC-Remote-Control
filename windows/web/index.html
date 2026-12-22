@@ -53,6 +53,7 @@
       <nav class="nav" aria-label="Разделы" id="mainNav">
         <button class="nav-item active" data-view="dashboard" type="button"><svg class="icon"><use href="#i-grid"></use></svg><span>Центр</span></button>
         <button class="nav-item" data-view="control" type="button"><svg class="icon"><use href="#i-mouse"></use></svg><span>Управление</span></button>
+        <button class="nav-item" data-view="routines" type="button"><svg class="icon"><use href="#i-spark"></use></svg><span>Сценарии</span></button>
         <button class="nav-item" data-view="screen" type="button"><svg class="icon"><use href="#i-monitor"></use></svg><span>Экран</span></button>
         <button class="nav-item" data-view="files" type="button"><svg class="icon"><use href="#i-folder"></use></svg><span>Файлы</span></button>
         <button class="nav-item" data-view="system" type="button"><svg class="icon"><use href="#i-sliders"></use></svg><span>Система</span></button>
@@ -69,6 +70,7 @@
         <button class="icon-button menu-button" id="menuButton" type="button" aria-label="Открыть меню"><svg class="icon"><use href="#i-menu"></use></svg></button>
         <div class="pc-identity"><span class="online-dot"></span><div><strong id="pcName">Подключение…</strong><small id="connectionLabel">Защищённый канал</small></div></div>
         <div class="topbar-right">
+          <div class="latency-badge checking" id="latencyBadge" title="Задержка ответа вашего ПК"><i></i><span id="latencyText">Проверка связи…</span></div>
           <div class="live-clock"><strong id="clockTime">--:--</strong><small id="clockDate">—</small></div>
           <button class="avatar-button" id="profileButton" type="button" aria-label="Текущий пользователь">J</button>
         </div>
@@ -90,7 +92,7 @@
               <div class="quick-row">
                 <button class="quick-action" data-action="lock" type="button"><svg class="icon"><use href="#i-lock"></use></svg><span>Заблокировать</span></button>
                 <button class="quick-action" data-action="screenshot" type="button"><svg class="icon"><use href="#i-camera"></use></svg><span>Скриншот</span></button>
-                <button class="quick-action" data-action="show_desktop" type="button"><svg class="icon"><use href="#i-desktop"></use></svg><span>Свернуть окна</span></button>
+                <button class="quick-action" data-action="show_desktop" type="button"><svg class="icon"><use href="#i-desktop"></use></svg><span>Свернуть</span></button>
               </div>
             </div>
             <div class="core-stage" aria-hidden="true">
@@ -131,12 +133,27 @@
             <div class="control-stack">
               <article class="panel glass touchpad-panel"><div class="panel-head"><div><p class="eyebrow">TOUCHPAD</p><h3>Курсор</h3></div><span class="hint">Проведите пальцем</span></div><div class="touchpad" id="touchpad" tabindex="0"><div class="touchpad-rings"></div><svg class="icon"><use href="#i-gesture"></use></svg><span>Площадка управления курсором</span></div><div class="mouse-buttons"><button class="secondary-button" data-action="click" type="button">ЛКМ</button><button class="secondary-button" data-action="rightclick" type="button">ПКМ</button><button class="secondary-button" data-action="doubleclick" type="button">Двойной</button><button class="secondary-button" data-action="middleclick" type="button">Средняя</button></div></article>
               <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">ТЕКСТ</p><h3>Ввод на ПК</h3></div></div><form class="inline-form" id="typeForm"><input id="typeInput" type="text" autocomplete="off" placeholder="Текст для ввода на компьютере"><button class="primary-button" type="submit">Ввести</button></form><div class="hotkey-grid"><button data-key="win+d" type="button">Win + D</button><button data-key="alt+tab" type="button">Alt + Tab</button><button data-key="ctrl+c" type="button">Ctrl + C</button><button data-key="ctrl+v" type="button">Ctrl + V</button><button data-key="ctrl+z" type="button">Ctrl + Z</button><button data-key="alt+f4" type="button">Alt + F4</button><button data-key="win+shift+right" type="button">Монитор →</button><button data-key="win+shift+left" type="button">← Монитор</button></div></article>
+              <article class="panel glass clipboard-panel"><div class="panel-head"><div><p class="eyebrow">БУФЕР ОБМЕНА</p><h3>Текст между устройствами</h3></div><button class="secondary-button compact-button" id="clipboardGet" type="button">Получить с ПК</button></div><textarea id="clipboardText" rows="3" maxlength="100000" placeholder="Вставьте текст, чтобы отправить его в буфер обмена компьютера"></textarea><div class="clipboard-actions"><button class="primary-button" id="clipboardSend" type="button"><svg class="icon"><use href="#i-copy"></use></svg> Отправить на ПК</button><button class="secondary-button" id="clipboardCopy" type="button">Скопировать в браузере</button></div></article>
             </div>
           </div>
         </section>
 
+        <section class="view" id="view-routines" data-view-panel="routines" hidden>
+          <div class="page-title"><div><p class="eyebrow">АВТОМАТИЗАЦИЯ JARVIS</p><h1>Сценарии</h1><p>Соберите цепочку действий и запускайте её одной кнопкой или голосом: «Джарвис, запусти сценарий Вечер».</p></div><button class="primary-button" id="routineNew" type="button"><svg class="icon"><use href="#i-spark"></use></svg> Новый сценарий</button></div>
+          <div class="routines-layout">
+            <article class="panel glass routine-builder" id="routineBuilder">
+              <div class="panel-head"><div><p class="eyebrow">КОНСТРУКТОР</p><h3 id="routineBuilderTitle">Новый сценарий</h3></div><button class="icon-button" id="routineCancel" type="button" aria-label="Очистить конструктор"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+              <label class="field-label" for="routineName">Название</label><input class="field-input" id="routineName" type="text" maxlength="60" placeholder="Например: Рабочий вечер">
+              <div class="routine-steps-head"><span class="field-label">Действия по порядку</span><button class="text-button accent-text" id="addRoutineStep" type="button"><svg class="icon"><use href="#i-plus"></use></svg> Добавить шаг</button></div>
+              <div class="routine-steps" id="routineSteps"></div>
+              <button class="primary-button wide" id="routineSave" type="button"><svg class="icon"><use href="#i-download"></use></svg> Сохранить сценарий</button>
+            </article>
+            <article class="panel glass routine-library"><div class="panel-head"><div><p class="eyebrow">БИБЛИОТЕКА</p><h3>Мои сценарии</h3></div><span class="source-badge" id="routineCount">0</span></div><div class="routine-list" id="routineList"><p class="empty-state">Сценариев пока нет</p></div></article>
+          </div>
+        </section>
+
         <section class="view" id="view-screen" data-view-panel="screen" hidden>
-          <div class="page-title"><div><p class="eyebrow">УДАЛЁННЫЙ ЭКРАН</p><h1>Рабочий стол</h1><p>Нажмите на нужное место изображения, чтобы выполнить клик.</p></div><div class="title-actions"><button class="secondary-button" id="screenLiveToggle" type="button"><i></i> Поток включён</button><button class="secondary-button" id="fullscreenButton" type="button"><svg class="icon"><use href="#i-expand"></use></svg> На весь экран</button></div></div>
+          <div class="page-title"><div><p class="eyebrow">УДАЛЁННЫЙ ЭКРАН</p><h1>Рабочий стол</h1><p>Нажмите на нужное место изображения, чтобы выполнить клик.</p></div><div class="title-actions"><select class="quality-select" id="screenQuality" aria-label="Качество потока"><option value="auto">Авто</option><option value="balanced">Баланс</option><option value="eco">Эконом</option></select><button class="secondary-button" id="screenLiveToggle" type="button"><i></i> Поток включён</button><button class="secondary-button" id="fullscreenButton" type="button"><svg class="icon"><use href="#i-expand"></use></svg> На весь экран</button></div></div>
           <article class="panel glass screen-stage"><div class="screen-frame large" id="screenFrame"><img id="screenImage" alt="Экран компьютера"><div class="screen-placeholder"><svg class="icon"><use href="#i-monitor"></use></svg><span>Получаю изображение…</span></div></div><div class="screen-toolbar"><span id="screenStatus">Ожидание кадра</span><span>Нажмите по изображению для клика</span></div></article>
         </section>
 
@@ -148,7 +165,7 @@
         <section class="view" id="view-system" data-view-panel="system" hidden>
           <div class="page-title"><div><p class="eyebrow">УПРАВЛЕНИЕ WINDOWS</p><h1>Система и приложения</h1><p>Громкость, медиа, запущенные окна и быстрые приложения.</p></div></div>
           <div class="two-column system-top">
-            <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">ЗВУК</p><h3>Громкость</h3></div><button class="icon-button" id="muteButton" type="button" aria-label="Выключить звук"><svg class="icon"><use href="#i-volume"></use></svg></button></div><div class="volume-control"><input id="volumeSlider" type="range" min="0" max="100" value="50" aria-label="Громкость"><strong id="volumeValue">—%</strong></div><p class="muted-copy" id="volumeHint">Изменения применяются на компьютере сразу.</p></article>
+            <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">ЗВУК И СВЕТ</p><h3>Громкость и яркость</h3></div><button class="icon-button" id="muteButton" type="button" aria-label="Выключить звук"><svg class="icon"><use href="#i-volume"></use></svg></button></div><div class="volume-control"><input id="volumeSlider" type="range" min="0" max="100" value="50" aria-label="Громкость"><strong id="volumeValue">—%</strong></div><p class="muted-copy" id="volumeHint">Изменения применяются на компьютере сразу.</p><div class="app-volume"><label class="field-label" for="appVolumeName">Громкость приложения</label><div class="inline-form compact-form"><input id="appVolumeName" type="text" maxlength="60" placeholder="Например: Telegram"><button class="secondary-button compact-button" id="appMuteButton" type="button">Без звука</button></div><div class="volume-control"><input id="appVolumeSlider" type="range" min="0" max="100" value="50" aria-label="Громкость приложения"><strong id="appVolumeValue">50%</strong></div><button class="secondary-button compact-button" id="appVolumeApply" type="button">Применить громкость приложения</button></div><div class="brightness-control"><div class="brightness-head"><div><p class="eyebrow">МОНИТОР</p><h4>Яркость экрана</h4></div><strong id="brightnessValue">—%</strong></div><div class="volume-control"><input id="brightnessSlider" type="range" min="0" max="100" value="50" aria-label="Яркость монитора" disabled></div><p class="muted-copy" id="brightnessHint">Проверяю поддержку яркости монитором…</p></div></article>
             <article class="panel glass"><div class="panel-head"><div><p class="eyebrow">БЫСТРЫЕ КОМАНДЫ</p><h3>Питание</h3></div></div><div class="power-grid"><button data-action="lock" type="button"><svg class="icon"><use href="#i-lock"></use></svg>Блокировка</button><button data-action="sleep" type="button"><svg class="icon"><use href="#i-moon"></use></svg>Спящий режим</button><button data-action="restart" type="button"><svg class="icon"><use href="#i-refresh"></use></svg>Перезагрузка</button><button class="danger" data-action="shutdown" type="button"><svg class="icon"><use href="#i-power"></use></svg>Выключение</button></div><button class="text-button cancel-shutdown" data-action="cancel_shutdown" type="button">Отменить запланированное выключение</button></article>
           </div>
           <div class="two-column">
@@ -163,11 +180,20 @@
             <article class="panel glass remote-card"><div class="panel-head"><div><p class="eyebrow">АВТОМАТИЧЕСКИЙ HTTPS-ТУННЕЛЬ</p><h3>Доступ из любой сети</h3></div><span class="remote-state" id="remoteState"><i></i> Выключен</span></div><p class="settings-copy">Сервер создаёт временную HTTPS-ссылку и сам выбирает рабочий шлюз. Если Cloudflare недоступен у вашего провайдера, автоматически включается резервный туннель localhost.run. Порт роутера не открывается, вход защищён PIN-кодом. После перезапуска адрес может измениться.</p><div class="remote-link" id="remoteLinkBox" hidden><input id="remoteUrl" type="text" readonly aria-label="Внешняя ссылка"><button class="secondary-button" id="copyRemoteUrl" type="button"><svg class="icon"><use href="#i-copy"></use></svg> Копировать</button></div><p class="remote-message" id="remoteMessage">Внешний доступ выключен</p><div class="remote-actions"><button class="primary-button" id="remoteStart" type="button"><svg class="icon"><use href="#i-link"></use></svg> Включить внешний доступ</button><button class="secondary-button" id="remoteStop" type="button" hidden><svg class="icon"><use href="#i-stop"></use></svg> Выключить</button></div></article>
             <article class="panel glass"><p class="eyebrow">СЕРВЕР</p><h3>Параметры подключения</h3><dl class="info-list"><div><dt>Компьютер</dt><dd id="infoHost">—</dd></div><div><dt>Версия сервера</dt><dd id="infoVersion">—</dd></div><div><dt>Защита канала</dt><dd id="infoTls">—</dd></div><div><dt>Код сертификата</dt><dd id="infoFingerprint">—</dd></div><div><dt>Локальный адрес</dt><dd id="infoAddress">—</dd></div></dl></article>
             <article class="panel glass security-note"><svg class="icon"><use href="#i-shield"></use></svg><div><h3>Как устроен доступ</h3><p>Браузер получает временный токен только после правильного PIN. Внешняя ссылка сама по себе не даёт управления компьютером. Сеанс завершается кнопкой «Завершить сеанс» или после 12 часов бездействия.</p></div></article>
+            <article class="panel glass appearance-card"><div class="panel-head"><div><p class="eyebrow">ОФОРМЛЕНИЕ</p><h3>Палитра и градиент</h3></div><button class="text-button" id="paletteReset" type="button">Сбросить</button></div><p class="settings-copy">Настройте два акцентных цвета. Выбор сохраняется в этом браузере и сразу меняет ядро, кнопки и подсветку.</p><div class="palette-presets" id="palettePresets"><button type="button" data-accent="#5de7ff" data-accent2="#9875ff" class="palette-dot cyan-violet" aria-label="Ледяная"></button><button type="button" data-accent="#52f1b2" data-accent2="#2dd4bf" class="palette-dot emerald" aria-label="Изумруд"></button><button type="button" data-accent="#ffc66b" data-accent2="#ff7e8a" class="palette-dot amber" aria-label="Закат"></button><button type="button" data-accent="#ff78c8" data-accent2="#8b7cff" class="palette-dot pink" aria-label="Неон"></button></div><div class="palette-fields"><label>Основной цвет<input id="accentA" type="color" value="#5de7ff"></label><label>Второй цвет<input id="accentB" type="color" value="#9875ff"></label></div></article>
+            <article class="panel glass memory-card"><div class="panel-head"><div><p class="eyebrow">ДОЛГОВРЕМЕННАЯ ПАМЯТЬ</p><h3>Что JARVIS помнит</h3></div><span class="source-badge" id="memoryCount">0</span></div><p class="settings-copy">Заметки доступны ИИ-помощнику на телефоне и голосовой команде «Джарвис, запомни…». Здесь их можно добавить или удалить.</p><form class="inline-form" id="memoryForm"><input id="memoryInput" type="text" maxlength="600" placeholder="Например: рабочий проект называется Atlas"><button class="primary-button" type="submit">Запомнить</button></form><div class="memory-list" id="memoryList"><p class="empty-state">Память пока пуста</p></div></article>
           </div>
         </section>
       </div>
     </main>
     <div class="sidebar-scrim" id="sidebarScrim" hidden></div>
+    <nav class="mobile-dock glass" aria-label="Быстрые разделы">
+      <button class="dock-item active" data-view="dashboard" type="button"><svg class="icon"><use href="#i-grid"></use></svg><span>Центр</span></button>
+      <button class="dock-item" data-view="control" type="button"><svg class="icon"><use href="#i-mouse"></use></svg><span>Пульт</span></button>
+      <button class="dock-item" data-view="screen" type="button"><svg class="icon"><use href="#i-monitor"></use></svg><span>Экран</span></button>
+      <button class="dock-item" data-view="files" type="button"><svg class="icon"><use href="#i-folder"></use></svg><span>Файлы</span></button>
+      <button class="dock-item" data-view="system" type="button"><svg class="icon"><use href="#i-sliders"></use></svg><span>Система</span></button>
+    </nav>
   </div>
 
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
@@ -177,6 +203,15 @@
     <h2 id="confirmTitle">Подтвердите действие</h2>
     <p id="confirmText"></p>
     <div class="confirm-actions"><button class="secondary-button" id="confirmCancel" type="button">Отмена</button><button class="primary-button danger-button" id="confirmAccept" type="button">Подтвердить</button></div>
+  </dialog>
+
+  <dialog class="screenshot-dialog glass" id="screenshotDialog" aria-labelledby="screenshotTitle">
+    <div class="screenshot-head">
+      <div><p class="eyebrow">СНИМОК РАБОЧЕГО СТОЛА</p><h2 id="screenshotTitle">Скриншот с ПК</h2></div>
+      <button class="icon-button" id="screenshotClose" type="button" aria-label="Закрыть скриншот"><svg class="icon"><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="screenshot-preview"><img id="screenshotImage" alt="Скриншот рабочего стола компьютера"></div>
+    <div class="screenshot-foot"><span id="screenshotMeta">Загрузка изображения…</span><a class="primary-button" id="screenshotDownload" download>Скачать PNG</a></div>
   </dialog>
 
   <svg class="icon-sprite" aria-hidden="true" focusable="false"><defs>
@@ -218,6 +253,9 @@
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/></symbol>
     <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></symbol>
+    <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   </defs></svg>
 </body>
 </html>

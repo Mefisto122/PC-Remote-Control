@@ -316,6 +316,10 @@ public class Jarvis {
         Step vol = parseVolume(t);
         if (vol != null) return vol;
 
+        // 2b. Monitor brightness (DDC/CI)
+        Step brightness = parseBrightness(t);
+        if (brightness != null) return brightness;
+
         // 3. Media transport
         Step media = parseMedia(t);
         if (media != null) return media;
@@ -478,6 +482,26 @@ public class Jarvis {
         String[][] words = {{"два", "2"}, {"две", "2"}, {"три", "3"}, {"четыре", "4"}, {"пять", "5"}, {"шесть", "6"}, {"семь", "7"}, {"восемь", "8"}, {"девять", "9"}, {"десять", "10"}};
         for (String[] p : words) if (has(t, "\\b" + p[0] + "\\b")) return Integer.parseInt(p[1]);
         return 1;
+    }
+
+    private static Step parseBrightness(String t) {
+        boolean brightnessWord = t.contains("яркост") || t.contains("свет");
+        if (!brightnessWord && !has(t, "\\b(ярче|поярче|темнее|потемнее)\\b")) return null;
+        if (brightnessWord) {
+            String level = firstGroup(t, "(?:яркость|свет)\\s+(?:экрана\\s+)?(?:на|до)?\\s*(\\d{1,3})");
+            if (level.isEmpty()) level = firstGroup(t, "(?:яркость|свет)\\s+.*?(?:на|до)\\s+(\\d{1,3})");
+            if (!level.isEmpty()) {
+                int lv = clamp(Integer.parseInt(level), 0, 100);
+                return server("/api/brightness", json("level", lv), "Яркость " + lv + "%", false);
+            }
+        }
+        if (has(t, "\\b(ярче|поярче|прибавь свет|добавь свет|больше света)\\b")) {
+            return server("/api/brightness", json("delta", 10), "Ярче на 10%", false);
+        }
+        if (has(t, "\\b(темнее|потемнее|убавь свет|меньше света)\\b")) {
+            return server("/api/brightness", json("delta", -10), "Темнее на 10%", false);
+        }
+        return local("chat", "Назовите уровень яркости, например: «яркость на 60 процентов».", "Ответ");
     }
 
     private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
@@ -962,6 +986,7 @@ public class Jarvis {
         list.add("Следующий трек");
         list.add("Громкость на 30 процентов");
         list.add("Тише на 10");
+        list.add("Яркость на 60 процентов");
         list.add("Звук в телеграме на 50 процентов");
         list.add("Разверни окно");
         list.add("Сверни все окна");
