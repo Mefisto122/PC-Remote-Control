@@ -677,7 +677,7 @@ public class MainActivity extends Activity {
         GlowCard hero = new GlowCard(this, 26f, ui.whiteGlow());
         hero.setOrientation(LinearLayout.VERTICAL);
         hero.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
-        hero.setBackground(ui.heroGradient(26));
+        hero.setBackground(ui.aurora(26));
         hero.setElevation(ui.dp(3));
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         heroLp.setMargins(0, ui.dp(4), 0, ui.dp(8));
@@ -686,12 +686,12 @@ public class MainActivity extends Activity {
         HoloOrbView heroOrb = new HoloOrbView(this, Color.WHITE, Color.rgb(170, 255, 244), Color.rgb(214, 202, 255));
         heroOrb.setRunning(true);
         heroOrb.setContentDescription("PC Remote Control");
-        heroRow.addView(heroOrb, new LinearLayout.LayoutParams(ui.dp(84), ui.dp(84)));
+        heroRow.addView(heroOrb, new LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)));
         LinearLayout heroText = ui.column();
         heroText.setPadding(ui.dp(8), 0, 0, 0);
-        TextView heroTitle = ui.bold("PC Remote Control", 21, Color.WHITE);
+        TextView heroTitle = ui.bold("PC Remote Control", 19, ui.text());
         heroText.addView(heroTitle);
-        TextView heroSub = ui.text("Управление компьютером с телефона", 13, Color.argb(210, 255, 255, 255));
+        TextView heroSub = ui.text("Защищённое управление компьютером", 12.5f, ui.muted());
         heroSub.setPadding(0, ui.dp(2), 0, 0);
         heroText.addView(heroSub);
         heroRow.addView(heroText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -714,7 +714,7 @@ public class MainActivity extends Activity {
             empty.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(20));
             HoloOrbView orb = new HoloOrbView(this, ui.accent(), ui.accent2(), ui.teal());
             orb.setRunning(true);
-            empty.addView(orb, new LinearLayout.LayoutParams(ui.dp(200), ui.dp(200)));
+            empty.addView(orb, new LinearLayout.LayoutParams(ui.dp(150), ui.dp(150)));
             TextView title = ui.bold("Подключите свой компьютер", 18, ui.text());
             title.setPadding(0, ui.dp(6), 0, ui.dp(6));
             empty.addView(title);
@@ -1735,13 +1735,11 @@ public class MainActivity extends Activity {
 
         // Header: logo + app name + connection status + settings
         LinearLayout header = ui.row();
-        LinearLayout logoBox = ui.iconBox(R.drawable.ic_remote, Color.WHITE, 0, 44, 24, 14);
-        logoBox.setBackground(ui.heroGradient(14));
-        logoBox.setElevation(ui.dp(3));
+        LinearLayout logoBox = ui.iconBox(R.drawable.ic_remote, ui.accent(), ui.surface2(), 42, 22, 13);
         header.addView(logoBox);
         LinearLayout titles = ui.column();
         titles.setPadding(ui.dp(12), 0, ui.dp(8), 0);
-        TextView appTitle = ui.bold("PC Remote Control", 18, ui.text());
+        TextView appTitle = ui.bold(profile.name == null || profile.name.isEmpty() ? "PC Remote Control" : profile.name, 17, ui.text());
         appTitle.setLetterSpacing(-0.01f);
         titles.addView(appTitle);
         statusView = ui.text("Проверка связи…", 12.5f, ui.muted());
@@ -1754,14 +1752,14 @@ public class MainActivity extends Activity {
         root.addView(header);
 
         View accentLine = new View(this);
-        accentLine.setBackground(ui.gradient(ui.accent(), ui.accent2(), 2));
-        LinearLayout.LayoutParams accentLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(3));
-        accentLp.setMargins(0, ui.dp(10), 0, 0);
+        accentLine.setBackgroundColor(ui.border());
+        LinearLayout.LayoutParams accentLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1));
+        accentLp.setMargins(0, ui.dp(8), 0, 0);
         root.addView(accentLine, accentLp);
 
         actionStatusView = ui.text("Готово к работе — нажмите команду", 12.5f, ui.muted());
-        actionStatusView.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9));
-        actionStatusView.setBackground(ui.rounded(ui.surface2(), 16, ui.border(), 1));
+        actionStatusView.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        actionStatusView.setBackground(ui.rounded(ui.surface(), 14, ui.border(), 1));
         actionStatusView.setSingleLine(true);
         actionStatusView.setEllipsize(TextUtils.TruncateAt.END);
         actionStatusView.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_history, 0, 0, 0);
@@ -1769,7 +1767,7 @@ public class MainActivity extends Activity {
         actionStatusView.setCompoundDrawableTintList(ColorStateList.valueOf(ui.muted()));
         actionStatusView.setOnClickListener(v -> showLogDialog());
         LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stripLp.setMargins(0, ui.dp(10), 0, 0);
+        stripLp.setMargins(0, ui.dp(8), 0, 0);
         root.addView(actionStatusView, stripLp);
 
         bannerBox = ui.column();
@@ -1804,8 +1802,8 @@ public class MainActivity extends Activity {
         navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
-        navBar.setBackground(ui.rounded(ui.surface(), 24, ui.border(), 1));
-        navBar.setElevation(ui.dp(6));
+        navBar.setBackground(ui.rounded(ui.surface(), 20, ui.border(), 1));
+        navBar.setElevation(ui.dp(3));
         LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         navLp.setMargins(0, ui.dp(8), 0, 0);
         root.addView(navBar, navLp);
@@ -2179,7 +2177,7 @@ public class MainActivity extends Activity {
         deckCore.setContentDescription("3D-ядро Джарвиса");
         homeCore = deckCore;
         deckCore.setState(lastCoreState);
-        deckRow.addView(deckCore, new LinearLayout.LayoutParams(ui.dp(126), ui.dp(126)));
+        deckRow.addView(deckCore, new LinearLayout.LayoutParams(ui.dp(164), ui.dp(164)));
         LinearLayout deckTexts = ui.column();
         deckTexts.setPadding(ui.dp(14), 0, ui.dp(6), 0);
         TextView deckTitle = ui.bold("JARVIS CORE", 22, ui.text());

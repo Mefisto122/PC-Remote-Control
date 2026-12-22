@@ -4,134 +4,94 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
-import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.View;
 
-/**
- * JARVIS 6.0 "ARC CORE" — the animated centrepiece of the assistant screen.
- *
- * Nine distinct states, each with its own geometry and motion:
- *  IDLE        slow breathing rings
- *  LISTENING   radial equalizer driven by the real microphone RMS level
- *  RECOGNIZING bright scanning arc while partial words arrive
- *  THINKING    three orbiting particles
- *  EXECUTING   segmented spinner
- *  SPEAKING    concentric ripples emitted outwards
- *  SUCCESS     expanding confirmation ring with a check mark
- *  ERROR       red core with an X mark
- *  OFFLINE     dim dashed ring
- *
- * Everything is drawn with pre-allocated paints and rects (no per-frame allocations);
- * the loop stops when detached or when the system disables animations.
- */
+/** Rotating 3D particle-mesh JARVIS core with deforming plasma surface. */
 public class JarvisCoreView extends View {
-    public static final int STATE_IDLE = 0;
-    public static final int STATE_LISTENING = 1;
-    public static final int STATE_RECOGNIZING = 2;
-    public static final int STATE_THINKING = 3;
-    public static final int STATE_EXECUTING = 4;
-    public static final int STATE_SUCCESS = 5;
-    public static final int STATE_ERROR = 6;
-    public static final int STATE_SPEAKING = 7;
-    public static final int STATE_OFFLINE = 8;
+    public static final int STATE_IDLE = 0, STATE_LISTENING = 1, STATE_RECOGNIZING = 2;
+    public static final int STATE_THINKING = 3, STATE_EXECUTING = 4, STATE_SUCCESS = 5;
+    public static final int STATE_ERROR = 6, STATE_SPEAKING = 7, STATE_OFFLINE = 8;
 
-    private static final int[] COLORS = {
-            0xFF2DE2D0, // idle      mint-cyan
-            0xFF22D3EE, // listening cyan
-            0xFF56A4FF, // recognizing blue
-            0xFF8B6CFF, // thinking  violet
-            0xFF56A4FF, // executing blue
-            0xFF4ADE9F, // success   green
-            0xFFFF707A, // error     red
-            0xFF8B6CFF, // speaking  violet
-            0xFF6B7A96  // offline   grey
+    private static final int[][] COLORS = {
+            {78,224,255,166,112,255}, {66,235,255,92,172,255}, {102,178,255,217,239,255},
+            {177,115,255,255,116,215}, {74,155,255,112,238,255}, {72,240,177,130,255,220},
+            {255,91,116,255,164,176}, {203,104,255,75,226,255}, {113,127,151,87,99,120}
     };
-
-    private static final String[] LABELS = {
-            "Ожидание", "Слушаю", "Распознаю", "Думаю", "Выполняю", "Готово", "Ошибка", "Говорю", "Нет связи"
-    };
-
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Matrix shaderMatrix = new Matrix();
-    private final RadialGradient[] glowGrad = new RadialGradient[COLORS.length];
-    private final RectF arcRect = new RectF();
+    private static final int LATS = 23, LONS = 34, COUNT = LATS * LONS, EDGE_COUNT = COUNT * 2;
     private final float density;
+    private final float[] phi = new float[COUNT], theta = new float[COUNT];
+    private final float[] sx = new float[COUNT], sy = new float[COUNT], depth = new float[COUNT];
+    private final int[] edgeA = new int[EDGE_COUNT], edgeB = new int[EDGE_COUNT];
+    private final Paint pointPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private RadialGradient aura, nucleus;
     private int state = STATE_IDLE;
     private String stateLabel = "";
-    private float phase = 0f;
-    private float level = 0f;
-    private float targetLevel = 0f;
-    private float successT = 0f;
-    private boolean running = false;
-    private boolean attached = false;
-    private long lastFrame = 0L;
+    private boolean running, attached;
+    private float time, yaw, tilt = -0.28f, level, targetLevel;
+    private long lastFrame, lastDraw;
+    private float cx, cy, radius;
 
     public JarvisCoreView(Context context) {
         super(context);
         density = context.getResources().getDisplayMetrics().density;
+        setLayerType(LAYER_TYPE_HARDWARE, null);
+        pointPaint.setStyle(Paint.Style.FILL);
+        linePaint.setStyle(Paint.Style.STROKE);
+        linePaint.setStrokeWidth(Math.max(1f, density * 0.55f));
+        ringPaint.setStyle(Paint.Style.STROKE);
+        ringPaint.setStrokeCap(Paint.Cap.ROUND);
+        ringPaint.setStrokeWidth(Math.max(1f, density * 0.8f));
         glowPaint.setStyle(Paint.Style.FILL);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        for (int i = 0; i < COLORS.length; i++) {
-            int c = COLORS[i];
-            glowGrad[i] = new RadialGradient(0f, 0f, 100f, new int[]{
-                    Color.argb(170, Color.red(c), Color.green(c), Color.blue(c)),
-                    Color.argb(70, Color.red(c), Color.green(c), Color.blue(c)),
-                    Color.argb(0, Color.red(c), Color.green(c), Color.blue(c))},
-                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+        corePaint.setStyle(Paint.Style.FILL);
+        int edge = 0;
+        for (int lat = 0; lat < LATS; lat++) {
+            float p = (float) Math.PI * (lat + 0.5f) / LATS;
+            for (int lon = 0; lon < LONS; lon++) {
+                int i = lat * LONS + lon;
+                phi[i] = p;
+                theta[i] = (float) (Math.PI * 2.0 * lon / LONS);
+                edgeA[edge] = i;
+                edgeB[edge++] = lat * LONS + (lon + 1) % LONS;
+                if (lat < LATS - 1) { edgeA[edge] = i; edgeB[edge++] = (lat + 1) * LONS + lon; }
+            }
         }
     }
 
     public void setState(int newState) {
         int clamped = Math.max(0, Math.min(COLORS.length - 1, newState));
-        if (state != clamped) {
-            state = clamped;
-            phase = 0f;
-            successT = 0f;
-            invalidate();
-        }
+        if (state != clamped) { state = clamped; makeShaders(); invalidate(); }
     }
-
     public int getState() { return state; }
-
-    public void setStateLabel(String label) {
-        stateLabel = label == null ? "" : label;
-        try { setContentDescription(stateLabel); } catch (Throwable ignored) { }
-    }
-
-    /** Real microphone RMS level in dB from SpeechRecognizer.onRmsChanged (typically -2..10). */
-    public void setRms(float rmsDb) {
-        float normalized = (rmsDb + 2f) / 12f;
-        targetLevel = Math.max(0f, Math.min(1f, normalized));
-    }
-
+    public void setStateLabel(String label) { stateLabel = label == null ? "" : label; try { setContentDescription(stateLabel); } catch (Throwable ignored) { } }
+    public void setRms(float rmsDb) { targetLevel = Math.max(0f, Math.min(1f, (rmsDb + 2f) / 12f)); }
     public void setRunning(boolean value) {
         if (running == value) return;
         running = value;
-        if (running && attached) {
-            lastFrame = 0L;
-            postOnAnimation(frame);
-        }
+        if (running && attached) { lastFrame = 0L; postOnAnimation(frame); }
     }
 
-    @Override protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        attached = true;
-        if (running) {
-            lastFrame = 0L;
-            postOnAnimation(frame);
-        }
+    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); attached = true; if (running) { lastFrame = 0L; postOnAnimation(frame); } }
+    @Override protected void onDetachedFromWindow() { attached = false; removeCallbacks(frame); super.onDetachedFromWindow(); }
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh); cx = w * 0.5f; cy = h * 0.5f; radius = Math.min(w, h) * 0.335f; makeShaders();
     }
 
-    @Override protected void onDetachedFromWindow() {
-        attached = false;
-        removeCallbacks(frame);
-        super.onDetachedFromWindow();
+    private void makeShaders() {
+        if (cx <= 0f || radius <= 0f) return;
+        int[] c = COLORS[state];
+        aura = new RadialGradient(cx, cy, radius * 1.72f,
+                new int[]{Color.argb(92,c[0],c[1],c[2]), Color.argb(34,c[3],c[4],c[5]), Color.TRANSPARENT},
+                new float[]{0f,0.48f,1f}, Shader.TileMode.CLAMP);
+        nucleus = new RadialGradient(cx, cy, radius * 0.34f,
+                new int[]{Color.WHITE, Color.argb(235,c[0],c[1],c[2]), Color.argb(80,c[3],c[4],c[5]), Color.TRANSPARENT},
+                new float[]{0f,0.22f,0.58f,1f}, Shader.TileMode.CLAMP);
     }
 
     private final Runnable frame = new Runnable() {
@@ -140,253 +100,78 @@ public class JarvisCoreView extends View {
             long now = System.nanoTime();
             float dt = lastFrame == 0L ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1_000_000_000f);
             lastFrame = now;
-            boolean animEnabled = true;
-            try { animEnabled = ValueAnimator.areAnimatorsEnabled(); } catch (Throwable ignored) { }
-            if (animEnabled) {
+            boolean enabled = true;
+            try { enabled = ValueAnimator.areAnimatorsEnabled(); } catch (Throwable ignored) { }
+            if (enabled) {
                 float speed;
                 switch (state) {
-                    case STATE_LISTENING: speed = 0.32f; break;
-                    case STATE_RECOGNIZING: speed = 0.55f; break;
-                    case STATE_THINKING: speed = 0.48f; break;
-                    case STATE_EXECUTING: speed = 0.9f; break;
-                    case STATE_SPEAKING: speed = 0.5f; break;
-                    case STATE_ERROR: speed = 0.8f; break;
-                    case STATE_SUCCESS: speed = 0.6f; break;
-                    default: speed = 0.16f; break;
+                    case STATE_LISTENING: speed = 0.62f; break;
+                    case STATE_RECOGNIZING: speed = 0.90f; break;
+                    case STATE_THINKING: speed = 0.72f; break;
+                    case STATE_EXECUTING: speed = 1.35f; break;
+                    case STATE_SPEAKING: speed = 1.05f; break;
+                    case STATE_ERROR: speed = 0.55f; break;
+                    default: speed = 0.34f; break;
                 }
-                phase = (phase + dt * speed) % 1f;
-                level += (targetLevel - level) * Math.min(1f, dt * 12f);
-                if (state != STATE_LISTENING && state != STATE_RECOGNIZING) {
-                    targetLevel *= (1f - Math.min(1f, dt * 3f));
-                }
-                if (state == STATE_SUCCESS) successT = Math.min(1f, successT + dt * 1.8f);
+                time += dt * speed; yaw += dt * (0.32f + speed * 0.22f);
+                tilt = -0.28f + 0.12f * (float) Math.sin(time * 0.31f);
+                level += (targetLevel - level) * Math.min(1f, dt * 10f);
+                targetLevel *= 1f - Math.min(1f, dt * 2.4f);
             }
-            invalidate();
+            if (now - lastDraw >= 28_000_000L) { lastDraw = now; invalidate(); }
             postOnAnimation(this);
         }
     };
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        float w = getWidth(), h = getHeight();
-        if (w <= 0 || h <= 0) return;
-        float cx = w / 2f, cy = h / 2f;
-        float radius = Math.min(w, h) / 2f;
-        int color = COLORS[Math.max(0, Math.min(COLORS.length - 1, state))];
-        float t = phase;
-        float pulse = 0.5f + 0.5f * (float) Math.sin(t * Math.PI * 2f);
-        float energy = level;
-
-        // --- soft radial glow (shader cached per state, positioned via matrix) ---
-        float glow = radius * (0.98f + 0.06f * pulse + 0.10f * energy);
-        shaderMatrix.setScale(glow / 100f, glow / 100f);
-        shaderMatrix.postTranslate(cx, cy);
-        glowGrad[Math.max(0, Math.min(COLORS.length - 1, state))].setLocalMatrix(shaderMatrix);
-        shaderPaint.setShader(glowGrad[Math.max(0, Math.min(COLORS.length - 1, state))]);
-        canvas.drawCircle(cx, cy, glow, shaderPaint);
-
-        // --- outer tick ring (static dial) ---
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.4f * density);
-        paint.setColor(Color.argb(70, 255, 255, 255));
-        float ticks = radius * 0.94f;
-        for (int i = 0; i < 48; i++) {
-            double a = i * Math.PI * 2 / 48;
-            float cos = (float) Math.cos(a), sin = (float) Math.sin(a);
-            float inner = radius * (i % 4 == 0 ? 0.88f : 0.905f);
-            canvas.drawLine(cx + cos * inner, cy + sin * inner, cx + cos * ticks, cy + sin * ticks, paint);
+        if (radius <= 0f) return;
+        int[] c = COLORS[state];
+        if (aura == null || nucleus == null) makeShaders();
+        glowPaint.setShader(aura);
+        canvas.drawCircle(cx, cy, radius * 1.72f, glowPaint);
+        float wave = 0.025f + level * 0.08f + (state == STATE_THINKING || state == STATE_SPEAKING ? 0.035f : 0f);
+        float cosYaw = (float) Math.cos(yaw), sinYaw = (float) Math.sin(yaw);
+        float cosTilt = (float) Math.cos(tilt), sinTilt = (float) Math.sin(tilt);
+        for (int i = 0; i < COUNT; i++) {
+            float p = phi[i], t = theta[i];
+            float r = 1f + wave * (float) Math.sin(p * 5f + time * 2.1f)
+                    + wave * 0.55f * (float) Math.sin(t * 4f - time * 1.7f + p * 2f);
+            float x = r * (float) Math.sin(p) * (float) Math.cos(t);
+            float y = r * (float) Math.cos(p);
+            float z = r * (float) Math.sin(p) * (float) Math.sin(t);
+            float x1 = x * cosYaw + z * sinYaw, z1 = -x * sinYaw + z * cosYaw;
+            float y1 = y * cosTilt - z1 * sinTilt, z2 = y * sinTilt + z1 * cosTilt;
+            float perspective = 1f / (1.78f - z2 * 0.42f);
+            sx[i] = cx + x1 * radius * perspective; sy[i] = cy + y1 * radius * perspective; depth[i] = z2;
         }
-
-        // --- counter-rotating HUD arcs ---
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.3f * density);
-        paint.setColor(Color.argb(90, Color.red(color), Color.green(color), Color.blue(color)));
-        float rA = radius * 0.88f;
-        arcRect.set(cx - rA, cy - rA, cx + rA, cy + rA);
-        for (int i = 0; i < 4; i++) canvas.drawArc(arcRect, -t * 360f + i * 90f, 26f, false, paint);
-        float rB = radius * 0.69f;
-        arcRect.set(cx - rB, cy - rB, cx + rB, cy + rB);
-        paint.setColor(Color.argb(70, 255, 255, 255));
-        for (int i = 0; i < 3; i++) canvas.drawArc(arcRect, t * 540f + i * 120f, 18f, false, paint);
-
-        // --- tilted 3D orbit rings with satellites ---
-        drawOrbit(canvas, cx, cy, radius * 0.93f, radius * 0.30f, -0.42f, t, 0xFF8B6CFF, 2);
-        drawOrbit(canvas, cx, cy, radius * 0.86f, radius * 0.24f, 0.58f, -t, 0xFF56A4FF, 1);
-
-        // --- state specific outer ring ---
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setColor(Color.argb(170, Color.red(color), Color.green(color), Color.blue(color)));
-        paint.setStrokeWidth(2.4f * density);
-        float ring = radius * 0.80f;
-        arcRect.set(cx - ring, cy - ring, cx + ring, cy + ring);
-        switch (state) {
-            case STATE_IDLE:
-                canvas.drawArc(arcRect, t * 360f, 70f, false, paint);
-                canvas.drawArc(arcRect, t * 360f + 180f, 40f, false, paint);
-                break;
-            case STATE_LISTENING:
-                canvas.drawArc(arcRect, t * 360f, 120f, false, paint);
-                canvas.drawArc(arcRect, t * 360f + 180f, 60f, false, paint);
-                break;
-            case STATE_RECOGNIZING:
-                canvas.drawArc(arcRect, t * 720f, 200f, false, paint);
-                break;
-            case STATE_THINKING:
-                canvas.drawArc(arcRect, t * 360f, 45f, false, paint);
-                canvas.drawArc(arcRect, t * 360f + 120f, 45f, false, paint);
-                canvas.drawArc(arcRect, t * 360f + 240f, 45f, false, paint);
-                break;
-            case STATE_EXECUTING: {
-                paint.setStrokeWidth(3f * density);
-                for (int i = 0; i < 6; i++) canvas.drawArc(arcRect, t * 360f + i * 60f, 32f, false, paint);
-                break;
-            }
-            case STATE_SPEAKING:
-                canvas.drawArc(arcRect, t * 720f, 90f, false, paint);
-                canvas.drawArc(arcRect, -t * 540f, 55f, false, paint);
-                break;
-            case STATE_SUCCESS:
-                canvas.drawArc(arcRect, -90f, 360f * successT, false, paint);
-                break;
-            case STATE_ERROR:
-                paint.setColor(Color.argb(120 + (int) (100 * pulse), 255, 112, 122));
-                canvas.drawArc(arcRect, 0f, 360f, false, paint);
-                break;
-            case STATE_OFFLINE:
-                paint.setColor(Color.argb(110, 140, 152, 176));
-                for (int i = 0; i < 12; i++) canvas.drawArc(arcRect, i * 30f, 14f, false, paint);
-                break;
-            default:
-                break;
+        for (int e = 0; e < EDGE_COUNT; e += 2) {
+            int a = edgeA[e], b = edgeB[e];
+            float d = (depth[a] + depth[b]) * 0.5f;
+            if (d < -0.34f) continue;
+            int alpha = (int) (16f + 32f * (d + 1f) * 0.5f);
+            linePaint.setColor(Color.argb(alpha,c[0],c[1],c[2]));
+            canvas.drawLine(sx[a], sy[a], sx[b], sy[b], linePaint);
         }
-
-        // --- inner ring ---
-        paint.setStrokeWidth(1.3f * density);
-        paint.setColor(Color.argb(70, 255, 255, 255));
-        canvas.drawCircle(cx, cy, radius * 0.62f, paint);
-
-        // --- listening: radial equalizer from the real microphone level ---
-        if (state == STATE_LISTENING || state == STATE_RECOGNIZING) {
-            int bars = 36;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2.6f * density);
-            paint.setColor(Color.argb(225, Color.red(color), Color.green(color), Color.blue(color)));
-            for (int i = 0; i < bars; i++) {
-                double a = i * Math.PI * 2 / bars;
-                float cos = (float) Math.cos(a), sin = (float) Math.sin(a);
-                float shaped = (float) Math.sin((i + 0.5) / bars * Math.PI);
-                float wave = 0.5f + 0.5f * (float) Math.sin(t * Math.PI * 2f * 2f + i * 0.5f);
-                float amp = (0.06f + energy * 0.22f * shaped) * (0.7f + 0.3f * wave);
-                float r0 = radius * 0.66f;
-                float r1 = r0 + radius * amp;
-                canvas.drawLine(cx + cos * r0, cy + sin * r0, cx + cos * r1, cy + sin * r1, paint);
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < COUNT; i++) {
+                float d = depth[i];
+                if ((pass == 0 && d >= 0f) || (pass == 1 && d < 0f)) continue;
+                float front = (d + 1f) * 0.5f;
+                int alpha = (int) (45f + 190f * front * front);
+                int cr = (int) (c[0] + (c[3] - c[0]) * front);
+                int cg = (int) (c[1] + (c[4] - c[1]) * front);
+                int cb = (int) (c[2] + (c[5] - c[2]) * front);
+                pointPaint.setColor(Color.argb(alpha,cr,cg,cb));
+                canvas.drawCircle(sx[i], sy[i], Math.max(density * 0.72f, (0.95f + front * 1.65f) * density), pointPaint);
             }
         }
-
-        // --- speaking: concentric ripples ---
-        if (state == STATE_SPEAKING) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.8f * density);
-            for (int i = 0; i < 3; i++) {
-                float p = (t + i / 3f) % 1f;
-                int alpha = (int) (150 * (1f - p));
-                paint.setColor(Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color)));
-                canvas.drawCircle(cx, cy, radius * (0.34f + 0.52f * p), paint);
-            }
-        }
-
-        // --- thinking: orbiting particles ---
-        if (state == STATE_THINKING) {
-            paint.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < 3; i++) {
-                double a = (t * 2.0 + i / 3.0) * Math.PI * 2;
-                float px = cx + (float) Math.cos(a) * radius * 0.52f;
-                float py = cy + (float) Math.sin(a) * radius * 0.52f;
-                paint.setColor(Color.argb(230, Color.red(color), Color.green(color), Color.blue(color)));
-                canvas.drawCircle(px, py, radius * 0.055f, paint);
-            }
-        }
-
-        // --- core orb ---
-        paint.setStyle(Paint.Style.FILL);
-        float coreRadius = radius * (0.27f + 0.03f * pulse + 0.09f * energy);
-        if (state == STATE_SUCCESS) coreRadius = radius * (0.24f + 0.06f * successT);
-        paint.setColor(Color.argb(240, Color.red(color), Color.green(color), Color.blue(color)));
-        canvas.drawCircle(cx, cy, coreRadius, paint);
-        paint.setColor(Color.argb(95, 255, 255, 255));
-        canvas.drawCircle(cx, cy, coreRadius * 0.55f, paint);
-        paint.setColor(Color.argb(180, 255, 255, 255));
-        canvas.drawCircle(cx - coreRadius * 0.28f, cy - coreRadius * 0.28f, coreRadius * 0.16f, paint);
-
-        // --- glyphs ---
-        if (state == STATE_SUCCESS) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3.2f * density);
-            paint.setColor(Color.WHITE);
-            float s = radius * 0.085f;
-            canvas.drawLine(cx - s, cy + s * 0.1f, cx - s * 0.25f, cy + s * 0.75f, paint);
-            canvas.drawLine(cx - s * 0.25f, cy + s * 0.75f, cx + s, cy - s * 0.55f, paint);
-        } else if (state == STATE_ERROR) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3.2f * density);
-            paint.setColor(Color.WHITE);
-            float s = radius * 0.075f;
-            canvas.drawLine(cx - s, cy - s, cx + s, cy + s, paint);
-            canvas.drawLine(cx + s, cy - s, cx - s, cy + s, paint);
-        } else if (state == STATE_OFFLINE) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3f * density);
-            paint.setColor(Color.rgb(210, 218, 232));
-            canvas.drawLine(cx - radius * 0.08f, cy, cx + radius * 0.08f, cy, paint);
-        } else if (state == STATE_EXECUTING) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3f * density);
-            paint.setColor(Color.WHITE);
-            float r = radius * 0.11f;
-            canvas.drawArc(cx - r, cy - r, cx + r, cy + r, t * 360f, 250f, false, paint);
-        } else if (state == STATE_LISTENING) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3f * density);
-            paint.setColor(Color.WHITE);
-            // simple microphone glyph: capsule + stand
-            float cw = radius * 0.05f, ch = radius * 0.10f;
-            arcRect.set(cx - cw, cy - ch, cx + cw, cy + ch * 0.5f);
-            canvas.drawRoundRect(arcRect, cw, cw, paint);
-            float sr = radius * 0.085f;
-            arcRect.set(cx - sr, cy - sr * 0.3f, cx + sr, cy + sr * 0.9f);
-            canvas.drawArc(arcRect, 0f, 180f, false, paint);
-            canvas.drawLine(cx, cy + sr * 0.9f, cx, cy + sr * 1.35f, paint);
-        }
-    }
-
-    /** Tilted elliptical orbit (fake 3D) with glowing satellites moving along it. */
-    private void drawOrbit(Canvas canvas, float cx, float cy, float rx, float ry, float rotation,
-                           float t, int orbitColor, int satellites) {
-        float cosR = (float) Math.cos(rotation), sinR = (float) Math.sin(rotation);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.2f * density);
-        paint.setColor(Color.argb(60, Color.red(orbitColor), Color.green(orbitColor), Color.blue(orbitColor)));
-        canvas.save();
-        canvas.rotate((float) Math.toDegrees(rotation), cx, cy);
-        arcRect.set(cx - rx, cy - ry, cx + rx, cy + ry);
-        canvas.drawOval(arcRect, paint);
-        canvas.restore();
-        paint.setStyle(Paint.Style.FILL);
-        for (int s = 0; s < satellites; s++) {
-            double a = (t + s * 0.5) * Math.PI * 2;
-            float x = (float) (Math.cos(a) * rx);
-            float y = (float) (Math.sin(a) * ry);
-            float px = cx + x * cosR - y * sinR;
-            float py = cy + x * sinR + y * cosR;
-            paint.setColor(Color.argb(70, Color.red(orbitColor), Color.green(orbitColor), Color.blue(orbitColor)));
-            canvas.drawCircle(px, py, 5f * density, paint);
-            paint.setColor(Color.argb(240, Color.red(orbitColor), Color.green(orbitColor), Color.blue(orbitColor)));
-            canvas.drawCircle(px, py, 2.2f * density, paint);
-        }
-    }
-
-    /** Human-readable name of the current state (used for accessibility and logs). */
-    public String stateName() {
-        return LABELS[Math.max(0, Math.min(LABELS.length - 1, state))];
+        corePaint.setShader(nucleus);
+        canvas.drawCircle(cx, cy, radius * 0.34f * (0.84f + 0.16f * (float) Math.sin(time * 2.3f)), corePaint);
+        float rr = radius * (1.13f + 0.025f * (float) Math.sin(time * 1.2f));
+        ringPaint.setColor(Color.argb(72,c[0],c[1],c[2]));
+        canvas.drawArc(cx-rr,cy-rr,cx+rr,cy+rr,(float)Math.toDegrees(yaw),118f,false,ringPaint);
+        ringPaint.setColor(Color.argb(62,c[3],c[4],c[5]));
+        canvas.drawArc(cx-rr,cy-rr,cx+rr,cy+rr,(float)Math.toDegrees(yaw)+188f,74f,false,ringPaint);
     }
 }
