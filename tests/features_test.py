@@ -102,6 +102,23 @@ def main() -> int:
         token = login.get("token", "")
         check("login", status == 200 and bool(token), f"{status} {login}")
 
+        try:
+            with urllib.request.urlopen(base + "/web/app.css", context=ctx, timeout=15) as resp:
+                web_css = resp.read().decode("utf-8")
+            check(
+                "mobile shell keeps the workspace inside the viewport",
+                "grid-template-rows: minmax(0, 1fr)" in web_css
+                and ".workspace { display: flex; flex-direction: column;" in web_css,
+            )
+            check(
+                "mobile view scroll is a touch scroller",
+                "flex: 1 1 0%; min-height: 0;" in web_css
+                and "-webkit-overflow-scrolling: touch" in web_css
+                and "overscroll-behavior-y: contain" in web_css,
+            )
+        except Exception as exc:
+            check("mobile web scroll css", False, str(exc))
+
         steps = [
             {"action": "volume", "value": "35"},
             {"action": "media_playpause", "value": ""},
