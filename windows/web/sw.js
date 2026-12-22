@@ -1,5 +1,5 @@
 /* JARVIS Command Center offline shell. API responses are never cached. */
-const CACHE = "jarvis-shell-v9.3.0";
+const CACHE = "jarvis-shell-v9.3.1";
 const SHELL = [
   "/",
   "/web/app.css",

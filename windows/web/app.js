@@ -1516,7 +1516,7 @@
       const result = await api("/api/web-remote");
       state.remote = result;
       renderRemote(result);
-      if (result.state === "downloading" || result.state === "starting") {
+      if (result.state === "downloading" || result.state === "starting" || result.state === "reconnecting") {
         state.remoteTimer = window.setTimeout(() => loadRemote(false), 1100);
       }
     } catch (error) {
@@ -1530,10 +1530,10 @@
     const box = $("#remoteLinkBox");
     const start = $("#remoteStart");
     const stop = $("#remoteStop");
-    const busy = remote.state === "downloading" || remote.state === "starting";
+    const busy = remote.state === "downloading" || remote.state === "starting" || remote.state === "reconnecting";
     badge.className = "remote-state" + (remote.online ? " online" : busy ? " busy" : remote.state === "error" ? " error" : "");
     $("i", badge).textContent = "";
-    const badgeText = remote.online ? "Работает" : busy ? "Подключается" : remote.state === "error" ? "Ошибка" : "Выключен";
+    const badgeText = remote.online ? "Работает" : remote.state === "reconnecting" ? "Переподключается" : busy ? "Подключается" : remote.state === "error" ? "Ошибка" : "Выключен";
     badge.lastChild.textContent = " " + badgeText;
     message.textContent = (remote.message || "") + (remote.online && remote.provider ? " · " + remote.provider : "");
     box.hidden = !remote.online;

@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover
     jarvis = None
 
 APP_NAME = "PC Remote Control"
-VERSION = "9.3.0"
+VERSION = "9.3.1"
 SESSION_TTL = 12 * 60 * 60
 MAX_SESSIONS = 8
 PIN_MAX_ATTEMPTS = 10
@@ -2573,6 +2573,8 @@ class WebRemoteAccess:
         "lhr.run", "app.lhr.run", "www.lhr.run", "admin.lhr.run", "docs.lhr.run",
     }
     ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+    RETRY_INITIAL_SECONDS = 5.0
+    RETRY_MAX_SECONDS = 60.0
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -2854,27 +2856,56 @@ class WebRemoteAccess:
             raise RuntimeError("резервный шлюз остановился" + (f": {tail}" if tail else f" (код {return_code})"))
 
     def _run(self) -> None:
+        retry_delay = self.RETRY_INITIAL_SECONDS
         try:
-            try:
-                self._run_cloudflare()
-            except Exception as primary:
-                if self._stopping:
-                    return
-                self._set("starting", "Основной шлюз недоступен — включаю резервный…")
-                self._provider = "localhost.run SSH Tunnel"
-                self._provider_version = "OpenSSH"
+            while not self._stopping and bool(CFG.get("web_remote_enabled", False)):
+                with self._lock:
+                    self._url = ""
+                    self._detected_url = ""
+                    self._registered = False
+                    self._provider = "Cloudflare Quick Tunnel"
+                    self._provider_version = WEB_CLOUDFLARED_VERSION
+                    self._last_lines.clear()
+                self._set("starting", "Запускаю защищённый туннель…", "")
+                failure: Exception | None = None
                 try:
-                    self._run_localhost_run()
-                except Exception as fallback:
-                    raise RuntimeError(str(fallback)[:220]) from primary
-        except Exception as exc:
-            if not self._stopping:
-                self._set("error", str(exc)[:240] or "Не удалось запустить туннель", "")
+                    try:
+                        self._run_cloudflare()
+                    except Exception as primary:
+                        if self._stopping:
+                            break
+                        self._set("starting", "Основной шлюз недоступен — включаю резервный…", "")
+                        self._provider = "localhost.run SSH Tunnel"
+                        self._provider_version = "OpenSSH"
+                        try:
+                            self._run_localhost_run()
+                        except Exception as fallback:
+                            failure = RuntimeError(str(fallback)[:220] or "Резервный шлюз недоступен")
+                except Exception as exc:
+                    failure = exc
+                if self._stopping:
+                    break
+                was_online = self._state == "online"
+                if was_online:
+                    retry_delay = self.RETRY_INITIAL_SECONDS
+                if failure is None:
+                    failure = RuntimeError("Соединение с туннелем оборвалось" if was_online else "Туннель не запустился")
+                detail = str(failure)[:200] or "Туннель недоступен"
+                with self._lock:
+                    self._state = "reconnecting"
+                    self._url = ""
+                    self._detected_url = ""
+                    self._registered = False
+                    self._message = f"{detail}. Переподключение через {int(retry_delay)} с"
+                deadline = time.monotonic() + retry_delay
+                while not self._stopping and time.monotonic() < deadline:
+                    time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+                retry_delay = min(self.RETRY_MAX_SECONDS, retry_delay * 2)
         finally:
             with self._lock:
                 if self._process is not None and self._process.poll() is not None:
                     self._process = None
-                if self._stopping:
+                if self._stopping or not CFG.get("web_remote_enabled", False):
                     self._state = "off"
                     self._url = ""
                     self._message = "Внешний доступ выключен"

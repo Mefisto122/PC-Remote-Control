@@ -204,6 +204,47 @@ def main() -> int:
         httpd.shutdown()
         httpd.server_close()
 
+    class RetryTunnel(server.WebRemoteAccess):
+        def __init__(self):
+            super().__init__()
+            self.RETRY_INITIAL_SECONDS = 0.001
+            self.RETRY_MAX_SECONDS = 0.004
+            self.calls = []
+            self.attempts = 0
+
+        def _run_cloudflare(self):
+            self.calls.append("cloudflare")
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("DNS SRV unavailable")
+            if self.attempts == 2:
+                self._set("online", "Внешний доступ работает", "https://retry.trycloudflare.com")
+                return
+            self._stopping = True
+            raise RuntimeError("test stop")
+
+        def _run_localhost_run(self):
+            self.calls.append("localhost.run")
+            raise RuntimeError("fallback unavailable")
+
+    old_enabled = server.CFG.get("web_remote_enabled")
+    tunnel = RetryTunnel()
+    server.CFG["web_remote_enabled"] = True
+    try:
+        tunnel._run()
+        check(
+            "web tunnel retries automatically after failures",
+            tunnel.calls.count("cloudflare") == 3
+            and tunnel.calls.count("localhost.run") == 1
+            and tunnel._state == "off",
+            f"{tunnel.calls} {tunnel._state}",
+        )
+    finally:
+        if old_enabled is None:
+            server.CFG.pop("web_remote_enabled", None)
+        else:
+            server.CFG["web_remote_enabled"] = old_enabled
+
     if real_jarvis is not None and getattr(real_jarvis, "IS_WINDOWS", False):
         class FakeDxva2:
             @staticmethod
